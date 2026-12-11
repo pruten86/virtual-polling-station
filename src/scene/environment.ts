@@ -23,6 +23,7 @@ export interface EnvironmentResult {
   updateBannerTitle: (title: string, sub?: string) => void;
   updateElectionPosterWall: (pollTitle: string, candidates: Candidate[]) => void;
   setWinterTheme: (enabled: boolean) => void;
+  updateWallCutaway: (cameraPos: THREE.Vector3, targetPos: THREE.Vector3, dt: number) => void;
   update: (dt: number) => void;
   ballotBoxMesh: THREE.Group;
 }
@@ -1214,6 +1215,326 @@ export function buildPollingStationEnvironment(): EnvironmentResult {
   };
 
   // ========================================================
+  // 3-B2. Standard Daylight Left-Wall Windows & Afternoon Sunlight Patches
+  // Shown in all non-winter polling stations; automatically hidden in 'poll-winter-snacks'
+  // ========================================================
+  const defaultWindowsGroup = new THREE.Group();
+  defaultWindowsGroup.visible = true;
+  sceneGroup.add(defaultWindowsGroup);
+
+  const createDaylightParkBackdropTexture = (seedOffset: number): THREE.CanvasTexture => {
+    const c = document.createElement('canvas');
+    c.width = 768;
+    c.height = 448;
+    const ctx = c.getContext('2d')!;
+
+    // Bright, serene afternoon sky gradient (calibrated for toneMappingExposure 1.02)
+    const skyGrad = ctx.createLinearGradient(0, 0, 0, 448);
+    skyGrad.addColorStop(0, '#6CAEE6');
+    skyGrad.addColorStop(0.5, '#A5D2F2');
+    skyGrad.addColorStop(0.82, '#DFEFFA');
+    skyGrad.addColorStop(1, '#F5F9EC');
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(0, 0, 768, 448);
+
+    // Warm afternoon sun halo
+    const sunX = seedOffset === 0 ? 560 : 210;
+    const sunY = 84;
+    const sunGlow = ctx.createRadialGradient(sunX, sunY, 10, sunX, sunY, 130);
+    sunGlow.addColorStop(0, 'rgba(255, 250, 224, 0.92)');
+    sunGlow.addColorStop(0.38, 'rgba(255, 243, 201, 0.42)');
+    sunGlow.addColorStop(1, 'rgba(255, 243, 201, 0)');
+    ctx.fillStyle = sunGlow;
+    ctx.beginPath();
+    ctx.arc(sunX, sunY, 130, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Soft puffy clay-style clouds
+    const drawCloud = (cx: number, cy: number, s: number) => {
+      ctx.fillStyle = 'rgba(255, 253, 248, 0.88)';
+      const puffs = [
+        [0, 0, 34],
+        [-28, 8, 24],
+        [28, 7, 26],
+        [52, 12, 18],
+      ];
+      puffs.forEach(([ox, oy, r]) => {
+        ctx.beginPath();
+        ctx.arc(cx + ox * s, cy + oy * s, r * s, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    };
+    drawCloud(seedOffset === 0 ? 190 : 490, 108, 1.05);
+    drawCloud(seedOffset === 0 ? 430 : 165, 148, 0.82);
+
+    // Distant soft sage-green park hills
+    ctx.fillStyle = '#A8D0A0';
+    ctx.beginPath();
+    ctx.moveTo(0, 326);
+    ctx.quadraticCurveTo(210, 264, 420, 306);
+    ctx.quadraticCurveTo(610, 344, 768, 286);
+    ctx.lineTo(768, 448);
+    ctx.lineTo(0, 448);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#C2E0B2';
+    ctx.beginPath();
+    ctx.moveTo(0, 366);
+    ctx.quadraticCurveTo(250, 322, 470, 356);
+    ctx.quadraticCurveTo(650, 384, 768, 344);
+    ctx.lineTo(768, 448);
+    ctx.lineTo(0, 448);
+    ctx.closePath();
+    ctx.fill();
+
+    // Outdoor park tree silhouettes along the horizon
+    const treeSpecs =
+      seedOffset === 0
+        ? [
+            { x: 96, y: 342, r: 46, c: '#6DA86E' },
+            { x: 162, y: 350, r: 38, c: '#7FB97C' },
+            { x: 325, y: 336, r: 50, c: '#639D66' },
+            { x: 545, y: 344, r: 44, c: '#79B477' },
+            { x: 668, y: 334, r: 52, c: '#66A168' },
+          ]
+        : [
+            { x: 112, y: 338, r: 48, c: '#67A269' },
+            { x: 256, y: 348, r: 42, c: '#7CB679' },
+            { x: 446, y: 336, r: 52, c: '#629B65' },
+            { x: 590, y: 348, r: 38, c: '#81BC7E' },
+            { x: 686, y: 340, r: 45, c: '#6DA86E' },
+          ];
+
+    treeSpecs.forEach(({ x, y, r, c: treeColor }) => {
+      ctx.fillStyle = '#7E5E45';
+      ctx.fillRect(x - 6, y, 12, 48);
+
+      ctx.fillStyle = treeColor;
+      ctx.beginPath();
+      ctx.arc(x, y - r * 0.25, r, 0, Math.PI * 2);
+      ctx.arc(x - r * 0.55, y + r * 0.1, r * 0.72, 0, Math.PI * 2);
+      ctx.arc(x + r * 0.55, y + r * 0.1, r * 0.72, 0, Math.PI * 2);
+      ctx.fill();
+    });
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  };
+
+  const createDaylightOakWindow = (
+    width: number,
+    height: number,
+    verticalMullions: number,
+    seedOffset: number
+  ): THREE.Group => {
+    const winGroup = new THREE.Group();
+    const frameThick = 0.14;
+    const frameDepth = 0.24;
+    const innerW = width - frameThick * 2;
+    const innerH = height - frameThick * 2;
+
+    const foliageMatA = new THREE.MeshStandardMaterial({
+      color: 0x67a86b,
+      roughness: 0.82,
+      metalness: 0.0,
+    });
+    const foliageMatB = new THREE.MeshStandardMaterial({
+      color: 0x82be7e,
+      roughness: 0.82,
+      metalness: 0.0,
+    });
+    const trunkMat = new THREE.MeshStandardMaterial({
+      color: 0x826046,
+      roughness: 0.86,
+      metalness: 0.0,
+    });
+    const lawnMat = new THREE.MeshStandardMaterial({
+      color: 0x9ec98f,
+      roughness: 0.88,
+      metalness: 0.0,
+    });
+
+    // 1. Warm Oak Shadowbox Molding & Sill
+    const topBeam = new THREE.Mesh(
+      createRoundedSlabGeometry(width + 0.08, frameThick, frameDepth + 0.04, 0.04, 0.015),
+      lightOakMat
+    );
+    topBeam.position.set(0, height / 2 - frameThick / 2, frameDepth / 2);
+    topBeam.castShadow = true;
+    winGroup.add(topBeam);
+
+    const bottomSill = new THREE.Mesh(
+      createRoundedSlabGeometry(width + 0.2, frameThick + 0.02, frameDepth + 0.14, 0.05, 0.02),
+      mediumOakMat
+    );
+    bottomSill.position.set(0, -height / 2 + frameThick / 2 - 0.01, frameDepth / 2 + 0.05);
+    bottomSill.castShadow = true;
+    bottomSill.receiveShadow = true;
+    winGroup.add(bottomSill);
+
+    [-1, 1].forEach((side) => {
+      const sideBeam = new THREE.Mesh(
+        createRoundedPanelGeometry(frameThick, height - frameThick * 1.4, frameDepth, 0.04, 0.015),
+        lightOakMat
+      );
+      sideBeam.position.set(side * (width / 2 - frameThick / 2), 0, frameDepth / 2);
+      sideBeam.castShadow = true;
+      winGroup.add(sideBeam);
+    });
+
+    // 2. Daylight Sky & Park Vista Canvas Backdrop
+    const backdropMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(innerW + 0.04, innerH + 0.04),
+      new THREE.MeshBasicMaterial({
+        map: createDaylightParkBackdropTexture(seedOffset),
+      })
+    );
+    backdropMesh.position.set(0, 0, 0.03);
+    winGroup.add(backdropMesh);
+
+    // 3. 3D Miniature Outdoor Leafy Park Trees & Grass Strip inside window recess
+    const grassStrip = new THREE.Mesh(new THREE.BoxGeometry(innerW, 0.18, 0.14), lawnMat);
+    grassStrip.position.set(0, -innerH / 2 + 0.08, 0.1);
+    winGroup.add(grassStrip);
+
+    const treeOffsets = innerW > 3.8 ? [-1.45, -0.55, 0.85, 1.52] : [-1.15, 0.2, 1.12];
+    treeOffsets.forEach((tx, idx) => {
+      const treeG = new THREE.Group();
+      const s = 0.8 + (idx % 2) * 0.22;
+      const trunk = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.032 * s, 0.045 * s, 0.34 * s, 8),
+        trunkMat
+      );
+      trunk.position.y = 0.17 * s;
+      treeG.add(trunk);
+
+      const crown = new THREE.Mesh(
+        new THREE.SphereGeometry(0.22 * s, 12, 10),
+        idx % 2 === 0 ? foliageMatA : foliageMatB
+      );
+      crown.position.y = 0.42 * s;
+      crown.scale.set(1.08, 1.16, 0.45);
+      treeG.add(crown);
+
+      treeG.position.set(tx, -innerH / 2 + 0.14, 0.085);
+      winGroup.add(treeG);
+    });
+
+    // 4. Clear Soft-Tinted Daylight Window Glass
+    const glassMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(innerW, innerH),
+      new THREE.MeshStandardMaterial({
+        color: 0xeef8ff,
+        transparent: true,
+        opacity: 0.14,
+        roughness: 0.12,
+        metalness: 0.06,
+        depthWrite: false,
+      })
+    );
+    glassMesh.position.set(0, 0, 0.2);
+    winGroup.add(glassMesh);
+
+    // 5. Warm Oak Lattice Mullions
+    const hBar = new THREE.Mesh(new THREE.BoxGeometry(innerW, 0.065, 0.05), lightOakMat);
+    hBar.position.set(0, 0.08, 0.215);
+    winGroup.add(hBar);
+
+    for (let m = 1; m <= verticalMullions; m++) {
+      const mx = -innerW / 2 + (innerW / (verticalMullions + 1)) * m;
+      const vBar = new THREE.Mesh(new THREE.BoxGeometry(0.065, innerH, 0.05), lightOakMat);
+      vBar.position.set(mx, 0, 0.215);
+      winGroup.add(vBar);
+    }
+
+    // Small terracotta windowsill planter pot for cozy interior detail
+    const miniPot = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.075, 0.056, 0.11, 12),
+      new THREE.MeshStandardMaterial({ color: 0xd98a63, roughness: 0.78 })
+    );
+    miniPot.position.set(-innerW * 0.28, -height / 2 + frameThick + 0.055, frameDepth + 0.05);
+    winGroup.add(miniPot);
+
+    const miniSprout = new THREE.Mesh(new THREE.SphereGeometry(0.072, 10, 8), foliageMatB);
+    miniSprout.scale.set(1.1, 0.88, 1.1);
+    miniSprout.position.set(-innerW * 0.28, -height / 2 + frameThick + 0.13, frameDepth + 0.05);
+    winGroup.add(miniSprout);
+
+    return winGroup;
+  };
+
+  // Two panoramic daylight oak windows along the Left Wall (-X) above the oak wainscoting
+  const leftDayWindowNorth = createDaylightOakWindow(4.35, 2.34, 2, 0);
+  leftDayWindowNorth.position.set(-10.98, 3.38, -3.25);
+  leftDayWindowNorth.rotation.y = Math.PI / 2;
+  defaultWindowsGroup.add(leftDayWindowNorth);
+
+  const leftDayWindowSouth = createDaylightOakWindow(3.75, 2.34, 2, 1);
+  leftDayWindowSouth.position.set(-10.98, 3.38, 2.45);
+  leftDayWindowSouth.rotation.y = Math.PI / 2;
+  defaultWindowsGroup.add(leftDayWindowSouth);
+
+  // Soft Warm Afternoon Sunlight Patches projected onto the oak floor near the Left Wall windows
+  const createSunlightPatchTexture = (panes: number): THREE.CanvasTexture => {
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 512;
+    const ctx = c.getContext('2d')!;
+    ctx.clearRect(0, 0, 512, 512);
+
+    const padX = 42;
+    const padY = 38;
+    const totalW = 512 - padX * 2;
+    const totalH = 512 - padY * 2;
+    const gap = 22;
+    const paneW = (totalW - gap * (panes - 1)) / panes;
+    const rowH = (totalH - gap) / 2;
+
+    for (let r = 0; r < 2; r++) {
+      for (let p = 0; p < panes; p++) {
+        const px = padX + p * (paneW + gap);
+        const py = padY + r * (rowH + gap);
+        const grad = ctx.createLinearGradient(0, py, 0, py + rowH);
+        grad.addColorStop(0, r === 0 ? 'rgba(255, 244, 206, 0.26)' : 'rgba(255, 244, 206, 0.20)');
+        grad.addColorStop(1, r === 0 ? 'rgba(255, 244, 206, 0.18)' : 'rgba(255, 244, 206, 0.05)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.roundRect(px, py, paneW, rowH, 16);
+        ctx.fill();
+      }
+    }
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  };
+
+  const sunlightPatchTex = createSunlightPatchTexture(3);
+  const sunlightPatchMat = new THREE.MeshBasicMaterial({
+    map: sunlightPatchTex,
+    transparent: true,
+    opacity: 0.9,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1.2,
+    polygonOffsetUnits: -1.2,
+  });
+
+  const sunPatchNorth = new THREE.Mesh(new THREE.PlaneGeometry(2.35, 4.15), sunlightPatchMat);
+  sunPatchNorth.rotation.x = -Math.PI / 2;
+  sunPatchNorth.rotation.z = -0.06;
+  sunPatchNorth.position.set(-9.35, 0.014, -3.1);
+  defaultWindowsGroup.add(sunPatchNorth);
+
+  const sunPatchSouth = new THREE.Mesh(new THREE.PlaneGeometry(2.25, 3.55), sunlightPatchMat);
+  sunPatchSouth.rotation.x = -Math.PI / 2;
+  sunPatchSouth.rotation.z = -0.06;
+  sunPatchSouth.position.set(-9.35, 0.014, 2.6);
+  defaultWindowsGroup.add(sunPatchSouth);
+
+  // ========================================================
   // 3-C. Winter Theme Exclusive Diorama ('poll-winter-snacks' ONLY)
   // - 2 Large Warm-Oak Lattice Windows with 3D Snowy Outdoor Scenery & Falling Snow
   // - Snow-dusted miniature clay winter fir trees in ceramic pots
@@ -1766,46 +2087,43 @@ export function buildPollingStationEnvironment(): EnvironmentResult {
   };
 
   // Garland #1: Draped along the top edge of the Overhead Grand Banner
-  winterThemeGroup.add(
-    createFairyLightGarland(
-      [
-        new THREE.Vector3(-5.15, 5.14, -8.84),
-        new THREE.Vector3(-2.6, 4.92, -8.84),
-        new THREE.Vector3(0, 5.1, -8.84),
-        new THREE.Vector3(2.6, 4.92, -8.84),
-        new THREE.Vector3(5.15, 5.14, -8.84),
-      ],
-      15
-    )
+  const bannerGarland = createFairyLightGarland(
+    [
+      new THREE.Vector3(-5.15, 5.14, -8.84),
+      new THREE.Vector3(-2.6, 4.92, -8.84),
+      new THREE.Vector3(0, 5.1, -8.84),
+      new THREE.Vector3(2.6, 4.92, -8.84),
+      new THREE.Vector3(5.15, 5.14, -8.84),
+    ],
+    15
   );
+  winterThemeGroup.add(bannerGarland);
 
   // Garland #2: Draped across top of Left Wall Winter Window
-  winterThemeGroup.add(
-    createFairyLightGarland(
-      [
-        new THREE.Vector3(-10.74, 4.74, -4.15),
-        new THREE.Vector3(-10.74, 4.54, -2.95),
-        new THREE.Vector3(-10.74, 4.7, -1.8),
-        new THREE.Vector3(-10.74, 4.54, -0.65),
-        new THREE.Vector3(-10.74, 4.74, 0.55),
-      ],
-      11
-    )
+  const leftWindowGarland = createFairyLightGarland(
+    [
+      new THREE.Vector3(-10.74, 4.74, -4.15),
+      new THREE.Vector3(-10.74, 4.54, -2.95),
+      new THREE.Vector3(-10.74, 4.7, -1.8),
+      new THREE.Vector3(-10.74, 4.54, -0.65),
+      new THREE.Vector3(-10.74, 4.74, 0.55),
+    ],
+    11
   );
+  winterThemeGroup.add(leftWindowGarland);
 
   // Garland #3: Draped across top of Back Wall Right Winter Window
-  winterThemeGroup.add(
-    createFairyLightGarland(
-      [
-        new THREE.Vector3(6.2, 4.76, -8.74),
-        new THREE.Vector3(7.05, 4.58, -8.74),
-        new THREE.Vector3(7.9, 4.72, -8.74),
-        new THREE.Vector3(8.75, 4.58, -8.74),
-        new THREE.Vector3(9.6, 4.76, -8.74),
-      ],
-      9
-    )
+  const backWindowGarland = createFairyLightGarland(
+    [
+      new THREE.Vector3(6.2, 4.76, -8.74),
+      new THREE.Vector3(7.05, 4.58, -8.74),
+      new THREE.Vector3(7.9, 4.72, -8.74),
+      new THREE.Vector3(8.75, 4.58, -8.74),
+      new THREE.Vector3(9.6, 4.76, -8.74),
+    ],
+    9
   );
+  winterThemeGroup.add(backWindowGarland);
 
   // Helper: Sculpted Clay Winter Wreath with Red Berries & Ribbon Bow
   const createClayWinterWreath = (): THREE.Group => {
@@ -1876,6 +2194,7 @@ export function buildPollingStationEnvironment(): EnvironmentResult {
   const setWinterTheme = (enabled: boolean) => {
     winterThemeGroup.visible = enabled;
     defaultPlantsGroup.visible = !enabled;
+    defaultWindowsGroup.visible = !enabled;
   };
 
   const update = (dt: number) => {
@@ -2903,6 +3222,223 @@ export function buildPollingStationEnvironment(): EnvironmentResult {
     });
   };
 
+  // ========================================================
+  // Smart Exterior Wall Cutaway Occlusion (Independent Cloned Materials)
+  // Fades only the occluding boundary wall & its attached wall props to ~0.18
+  // when the camera orbits behind that wall, keeping all interior furniture 100% crisp.
+  // ========================================================
+  interface CutawayMatEntry {
+    mat: THREE.Material;
+    baseOpacity: number;
+    baseTransparent: boolean;
+    baseDepthWrite: boolean;
+  }
+
+  interface CutawayWallAssembly {
+    entries: CutawayMatEntry[];
+    currentFactor: number;
+    isCutawayActive: boolean;
+  }
+
+  // Track twinkle bulb replacements so winter fairy-light twinkle continues working on cloned materials
+  const replaceTwinkleMatRef = (oldMat: THREE.Material, newMat: THREE.Material) => {
+    for (let i = 0; i < twinkleBulbMaterials.length; i++) {
+      if (twinkleBulbMaterials[i].mat === oldMat && newMat instanceof THREE.MeshStandardMaterial) {
+        twinkleBulbMaterials[i].mat = newMat;
+      }
+    }
+  };
+
+  const buildCutawayAssembly = (roots: THREE.Object3D[]): CutawayWallAssembly => {
+    const clonedMap = new Map<THREE.Material, THREE.Material>();
+    const entries: CutawayMatEntry[] = [];
+
+    const cloneForWall = (m: THREE.Material): THREE.Material => {
+      const existing = clonedMap.get(m);
+      if (existing) return existing;
+      const cloned = m.clone();
+      clonedMap.set(m, cloned);
+      replaceTwinkleMatRef(m, cloned);
+      entries.push({
+        mat: cloned,
+        baseOpacity: cloned.opacity,
+        baseTransparent: cloned.transparent,
+        baseDepthWrite: cloned.depthWrite,
+      });
+      return cloned;
+    };
+
+    roots.forEach((root) => {
+      root.traverse((obj) => {
+        if (obj instanceof THREE.Mesh || obj instanceof THREE.Points) {
+          if (Array.isArray(obj.material)) {
+            obj.material = obj.material.map((m) => cloneForWall(m));
+          } else if (obj.material) {
+            obj.material = cloneForWall(obj.material);
+          }
+        }
+      });
+    });
+
+    return {
+      entries,
+      currentFactor: 1.0,
+      isCutawayActive: false,
+    };
+  };
+
+  const leftWallAssembly = buildCutawayAssembly([
+    leftWall,
+    leftWainscot,
+    leftChairRail,
+    bb2,
+    peachPartition,
+    butterPartition,
+    leftDayWindowNorth,
+    leftDayWindowSouth,
+    leftWinterWindow,
+    leftWindowGarland,
+    leftWreath,
+  ]);
+
+  const backWallAssembly = buildCutawayAssembly([
+    backWall,
+    backWainscot,
+    backChairRail,
+    bb1,
+    mintPartition,
+    lavenderPartition,
+    bannerBackFrame,
+    bannerMesh,
+    flagBackFrame,
+    flagMesh,
+    backRightWinterWindow,
+    bannerGarland,
+    backWindowGarland,
+    backWreath,
+  ]);
+
+  const rightCornerAssembly = buildCutawayAssembly([cornerMintPartition]);
+  const exitDoorAssembly = buildCutawayAssembly([exitDoorGroup]);
+
+  const applyAssemblyFactor = (
+    assembly: CutawayWallAssembly,
+    targetFactor: number,
+    dt: number
+  ) => {
+    const nextFactor = THREE.MathUtils.damp(assembly.currentFactor, targetFactor, 10.5, dt);
+    assembly.currentFactor = nextFactor;
+    const shouldBeTranslucent = nextFactor < 0.992;
+    const stateChanged = shouldBeTranslucent !== assembly.isCutawayActive;
+    assembly.isCutawayActive = shouldBeTranslucent;
+
+    for (let i = 0; i < assembly.entries.length; i++) {
+      const entry = assembly.entries[i];
+      if (shouldBeTranslucent) {
+        entry.mat.transparent = true;
+        entry.mat.depthWrite = false;
+        entry.mat.opacity = entry.baseOpacity * nextFactor;
+      } else {
+        entry.mat.transparent = entry.baseTransparent;
+        entry.mat.depthWrite = entry.baseDepthWrite;
+        entry.mat.opacity = entry.baseOpacity;
+      }
+      if (stateChanged) {
+        entry.mat.needsUpdate = true;
+      }
+    }
+  };
+
+  const updateWallCutaway = (
+    cameraPos: THREE.Vector3,
+    targetPos: THREE.Vector3,
+    dt: number
+  ) => {
+    const clampedDt = Math.min(Math.max(dt, 0.001), 0.1);
+    const CUTAWAY_OPACITY = 0.18;
+
+    // 1. Left Wall (-X plane at X ≈ -10.95, height 5.5m, Z ∈ [-9.2, 9.0])
+    let leftOccludes = false;
+    if (cameraPos.x < -10.25 && cameraPos.y < 5.75 && cameraPos.x < targetPos.x - 0.5) {
+      leftOccludes = true;
+    } else if (cameraPos.x < -10.82 && targetPos.x > -10.82) {
+      const t = (-10.82 - cameraPos.x) / (targetPos.x - cameraPos.x);
+      if (t > 0 && t < 1) {
+        const hitY = cameraPos.y + t * (targetPos.y - cameraPos.y);
+        const hitZ = cameraPos.z + t * (targetPos.z - cameraPos.z);
+        if (hitY < 5.72 && hitZ > -9.6 && hitZ < 9.4) {
+          leftOccludes = true;
+        }
+      }
+    }
+
+    // 2. Back Wall (-Z plane at Z ≈ -8.95, height 5.5m, X ∈ [-11.2, 11.2])
+    let backOccludes = false;
+    if (cameraPos.z < -8.25 && cameraPos.y < 5.75 && cameraPos.z < targetPos.z - 0.5) {
+      backOccludes = true;
+    } else if (cameraPos.z < -8.82 && targetPos.z > -8.82) {
+      const t = (-8.82 - cameraPos.z) / (targetPos.z - cameraPos.z);
+      if (t > 0 && t < 1) {
+        const hitY = cameraPos.y + t * (targetPos.y - cameraPos.y);
+        const hitX = cameraPos.x + t * (targetPos.x - cameraPos.x);
+        if (hitY < 5.72 && hitX > -11.6 && hitX < 11.6) {
+          backOccludes = true;
+        }
+      }
+    }
+
+    // 3. Exit Doorway (centered at X = 8.5, Z = 5.5, width ~2.5m, height ~3.7m)
+    let exitOccludes = false;
+    if ((cameraPos.z > 5.35 || cameraPos.x > 8.6) && cameraPos.y < 4.4) {
+      const segDx = targetPos.x - cameraPos.x;
+      const segDz = targetPos.z - cameraPos.z;
+      const segLenSq = segDx * segDx + segDz * segDz;
+      if (segLenSq > 0.01) {
+        const t = THREE.MathUtils.clamp(
+          ((8.5 - cameraPos.x) * segDx + (5.5 - cameraPos.z) * segDz) / segLenSq,
+          0,
+          1
+        );
+        const nearX = cameraPos.x + t * segDx;
+        const nearZ = cameraPos.z + t * segDz;
+        const nearY = cameraPos.y + t * (targetPos.y - cameraPos.y);
+        if (Math.hypot(nearX - 8.5, nearZ - 5.5) < 1.55 && nearY < 3.85) {
+          exitOccludes = true;
+        }
+      }
+    }
+
+    // 4. Right-Rear Corner Low Partition (centered at X = 9.2, Z = -6.4, height ~1.2m)
+    let rightCornerOccludes = false;
+    if ((cameraPos.x > 8.9 || cameraPos.z < -6.2) && cameraPos.y < 2.2) {
+      const segDx = targetPos.x - cameraPos.x;
+      const segDz = targetPos.z - cameraPos.z;
+      const segLenSq = segDx * segDx + segDz * segDz;
+      if (segLenSq > 0.01) {
+        const t = THREE.MathUtils.clamp(
+          ((9.2 - cameraPos.x) * segDx + (-6.4 - cameraPos.z) * segDz) / segLenSq,
+          0,
+          1
+        );
+        const nearX = cameraPos.x + t * segDx;
+        const nearZ = cameraPos.z + t * segDz;
+        const nearY = cameraPos.y + t * (targetPos.y - cameraPos.y);
+        if (Math.hypot(nearX - 9.2, nearZ - -6.4) < 1.25 && nearY < 1.45) {
+          rightCornerOccludes = true;
+        }
+      }
+    }
+
+    applyAssemblyFactor(leftWallAssembly, leftOccludes ? CUTAWAY_OPACITY : 1.0, clampedDt);
+    applyAssemblyFactor(backWallAssembly, backOccludes ? CUTAWAY_OPACITY : 1.0, clampedDt);
+    applyAssemblyFactor(exitDoorAssembly, exitOccludes ? CUTAWAY_OPACITY : 1.0, clampedDt);
+    applyAssemblyFactor(
+      rightCornerAssembly,
+      rightCornerOccludes ? CUTAWAY_OPACITY : 1.0,
+      clampedDt
+    );
+  };
+
   // Exact Station Locations (100% preserved)
   const stationLocations: StationLocation[] = [
     { zone: 'desk', position: new THREE.Vector3(-6.5, 0, -3.2), name: '본인확인 및 교부대', stepNumber: 1 },
@@ -2920,6 +3456,7 @@ export function buildPollingStationEnvironment(): EnvironmentResult {
     updateBannerTitle,
     updateElectionPosterWall,
     setWinterTheme,
+    updateWallCutaway,
     update,
     ballotBoxMesh,
   };

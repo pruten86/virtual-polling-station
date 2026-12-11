@@ -1487,6 +1487,7 @@ export function createProceduralAvatar(
   const emoteSprite = new THREE.Sprite(emoteMat);
   emoteSprite.position.set(0, 2.46, 0);
   emoteSprite.scale.set(2.05, 0.62, 1);
+  emoteSprite.renderOrder = 10;
   emoteSprite.visible = false;
   group.add(emoteSprite);
 
@@ -2096,5 +2097,6 @@ export function createNameTagSprite(name: string): THREE.Sprite {
   const sprite = new THREE.Sprite(spriteMat);
   sprite.position.set(0, 1.9, 0);
   sprite.scale.set(1.52, 0.36, 1);
+  sprite.renderOrder = 9;
   return sprite;
 }

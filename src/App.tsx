@@ -71,13 +71,39 @@ import { CertificateModal } from './components/CertificateModal';
 import { VirtualJoystick } from './components/VirtualJoystick';
 import { CollapsibleHUD } from './components/CollapsibleHUD';
 import { ExitModal } from './components/ExitModal';
+import { Plus, Minus, RotateCw, Crosshair } from 'lucide-react';
 
 // Pre-allocated reusable vectors for zero-GC loop
 const _playerDir = new THREE.Vector3();
-const _targetCamPos = new THREE.Vector3();
-const _targetLookAt = new THREE.Vector3();
-const _currentCamPos = new THREE.Vector3();
-const _currentLookAt = new THREE.Vector3();
+const _camFocusWorld = new THREE.Vector3();
+const _projectedAvatarPos = new THREE.Vector3();
+
+// Spherical Free Camera Constants (Initial values match classic quarter-view diagonal)
+const CAM_DEFAULT_AZIMUTH = Math.atan2(-4.3, 8.3); // ~ -0.478 rad (-27.4°)
+const CAM_DEFAULT_POLAR = Math.atan2(7.0, Math.hypot(-4.3, 8.3)); // ~ 0.643 rad (36.8° elevation)
+const CAM_DEFAULT_DISTANCE = Math.hypot(-4.3, 7.0, 8.3); // ~ 11.68m
+const CAM_MIN_POLAR = 0.28; // ~16° low eye-level view (never dips below floor)
+const CAM_MAX_POLAR = 1.32; // ~75.6° high top-down overview
+const CAM_MIN_DISTANCE = 4.0;
+const CAM_MAX_DISTANCE = 22.0;
+const CAM_FOCUS_HEIGHT = 0.9;
+const CAM_PAN_BOUND_X = 10.2;
+const CAM_PAN_BOUND_Z = 8.2;
+
+function isEditableInputFocused(target?: EventTarget | null): boolean {
+  const el = target instanceof HTMLElement ? target : null;
+  const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  return Boolean(
+    el?.tagName === 'INPUT' ||
+      el?.tagName === 'TEXTAREA' ||
+      el?.tagName === 'SELECT' ||
+      el?.isContentEditable ||
+      active?.tagName === 'INPUT' ||
+      active?.tagName === 'TEXTAREA' ||
+      active?.tagName === 'SELECT' ||
+      active?.isContentEditable
+  );
+}
 
 function getSpawnOffsetFromId(peerId: string): { dx: number; dz: number } {
   let h1 = 0;
@@ -321,6 +347,84 @@ export default function App() {
   }, []);
   const handleJoystickStop = useCallback(() => {
     joystickVector.current = { x: 0, y: 0 };
+  }, []);
+
+  // Spherical Orbit + Pitch + Zoom + Pan Camera State
+  const cameraStateRef = useRef({
+    targetAzimuth: CAM_DEFAULT_AZIMUTH,
+    currentAzimuth: CAM_DEFAULT_AZIMUTH,
+    targetPolar: CAM_DEFAULT_POLAR,
+    currentPolar: CAM_DEFAULT_POLAR,
+    targetDistance: CAM_DEFAULT_DISTANCE,
+    currentDistance: CAM_DEFAULT_DISTANCE,
+    targetPanOffset: new THREE.Vector3(0, 0, 0),
+    currentPanOffset: new THREE.Vector3(0, 0, 0),
+    baseFocus: new THREE.Vector3(spawnPos.x + 0.5, CAM_FOCUS_HEIGHT, spawnPos.z - 0.5),
+  });
+
+  // Floating 3D-to-2D projected avatar anchor chip ref (shown when panned away; guarded against behind-camera z > 1)
+  const pannedAvatarBadgeRef = useRef<HTMLButtonElement | null>(null);
+
+  // Track whether 3D world keyboard/camera controls are currently allowed (blocked during modals or text input)
+  const canControl3DRef = useRef<boolean>(false);
+  useEffect(() => {
+    const allowed =
+      hasEntered &&
+      !isLobbyOpen &&
+      !isSignatureOpen &&
+      !isBallotPaperOpen &&
+      !isResultsOpen &&
+      !isCertificateOpen &&
+      !isExitModalOpen &&
+      !lobbyResultsPoll;
+    canControl3DRef.current = allowed;
+    if (!allowed) {
+      keysPressed.current = {};
+    }
+  }, [
+    hasEntered,
+    isLobbyOpen,
+    isSignatureOpen,
+    isBallotPaperOpen,
+    isResultsOpen,
+    isCertificateOpen,
+    isExitModalOpen,
+    lobbyResultsPoll,
+  ]);
+
+  // Camera Quick-Control Actions (shared by right-edge quick bar & keyboard shortcuts)
+  const handleCameraZoomIn = useCallback(() => {
+    const cam = cameraStateRef.current;
+    cam.targetDistance = THREE.MathUtils.clamp(
+      cam.targetDistance - 2.2,
+      CAM_MIN_DISTANCE,
+      CAM_MAX_DISTANCE
+    );
+  }, []);
+
+  const handleCameraZoomOut = useCallback(() => {
+    const cam = cameraStateRef.current;
+    cam.targetDistance = THREE.MathUtils.clamp(
+      cam.targetDistance + 2.2,
+      CAM_MIN_DISTANCE,
+      CAM_MAX_DISTANCE
+    );
+  }, []);
+
+  const handleCameraRotate90 = useCallback(() => {
+    const cam = cameraStateRef.current;
+    cam.targetAzimuth += Math.PI / 2;
+  }, []);
+
+  const handleCameraReset = useCallback(() => {
+    const cam = cameraStateRef.current;
+    let diff = (CAM_DEFAULT_AZIMUTH - cam.currentAzimuth) % (Math.PI * 2);
+    if (diff > Math.PI) diff -= Math.PI * 2;
+    if (diff < -Math.PI) diff += Math.PI * 2;
+    cam.targetAzimuth = cam.currentAzimuth + diff;
+    cam.targetPolar = CAM_DEFAULT_POLAR;
+    cam.targetDistance = CAM_DEFAULT_DISTANCE;
+    cam.targetPanOffset.set(0, 0, 0);
   }, []);
 
   // Multiplayer Realtime Room & Remote Avatars Map
@@ -1227,70 +1331,47 @@ export default function App() {
     }
   }, [hasEntered, isLobbyOpen, activeZoneNear, isCurrentPollClosed, hasBallot, hasStamped, hasVoted, isCapacityReached, maxCapacity, showToast, handleCastBallot]);
 
-  // Keyboard input listeners
+  // Keyboard input listeners (Movement + Camera Q/E, +/-, R shortcuts; strictly blocked when typing or in modals)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       // 1. If currently typing inside any input, textarea, select, or contenteditable, or modal is active, do NOT intercept
-      const target = e.target as HTMLElement | null;
-      const activeEl = document.activeElement as HTMLElement | null;
-      const isInput =
-        target?.tagName === 'INPUT' ||
-        target?.tagName === 'TEXTAREA' ||
-        target?.tagName === 'SELECT' ||
-        target?.isContentEditable ||
-        activeEl?.tagName === 'INPUT' ||
-        activeEl?.tagName === 'TEXTAREA' ||
-        activeEl?.tagName === 'SELECT' ||
-        activeEl?.isContentEditable;
-
-      if (
-        isInput ||
-        !hasEntered ||
-        isLobbyOpen ||
-        isSignatureOpen ||
-        isBallotPaperOpen ||
-        isResultsOpen ||
-        isCertificateOpen ||
-        isExitModalOpen
-      ) {
+      if (isEditableInputFocused(e.target) || !canControl3DRef.current) {
         return;
       }
 
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(e.key)) {
         e.preventDefault();
       }
-      keysPressed.current[e.key.toLowerCase()] = true;
+
+      const lower = e.key.toLowerCase();
+      keysPressed.current[lower] = true;
 
       if (e.key === ' ' || e.key === 'Spacebar') {
         handleInteract();
+      } else if (lower === 'r' && !e.repeat) {
+        sounds.playClick();
+        handleCameraReset();
       }
     };
 
     const handleKeyUp = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      const activeEl = document.activeElement as HTMLElement | null;
-      const isInput =
-        target?.tagName === 'INPUT' ||
-        target?.tagName === 'TEXTAREA' ||
-        target?.tagName === 'SELECT' ||
-        target?.isContentEditable ||
-        activeEl?.tagName === 'INPUT' ||
-        activeEl?.tagName === 'TEXTAREA' ||
-        activeEl?.tagName === 'SELECT' ||
-        activeEl?.isContentEditable;
+      const lower = e.key.toLowerCase();
+      keysPressed.current[lower] = false;
+    };
 
-      if (isInput) return;
-
-      keysPressed.current[e.key.toLowerCase()] = false;
+    const handleWindowBlur = () => {
+      keysPressed.current = {};
     };
 
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', handleWindowBlur);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('blur', handleWindowBlur);
     };
-  }, [hasEntered, isLobbyOpen, isSignatureOpen, isBallotPaperOpen, isResultsOpen, isCertificateOpen, isExitModalOpen, handleInteract]);
+  }, [handleInteract, handleCameraReset]);
 
   // Three.js Scene Setup & Render Loop (Initialized ONCE on mount to prevent light duplication)
   useEffect(() => {
@@ -1411,44 +1492,349 @@ export default function App() {
     };
     window.addEventListener('resize', handleResize);
 
+    // ========================================================
+    // PC Mouse/Wheel & Mobile Multi-Touch Free Camera Input
+    // Strictly bound to renderer.domElement so VirtualJoystick & UI overlays never conflict
+    // ========================================================
+    const domEl = renderer.domElement;
+    domEl.style.touchAction = 'none';
+
+    const applyPanScreenDelta = (dxPx: number, dyPx: number) => {
+      const cam = cameraStateRef.current;
+      const sinAz = Math.sin(cam.currentAzimuth);
+      const cosAz = Math.cos(cam.currentAzimuth);
+      // Camera horizontal right & forward vectors on XZ floor plane
+      const rightX = cosAz;
+      const rightZ = -sinAz;
+      const fwdX = -sinAz;
+      const fwdZ = -cosAz;
+
+      const rightScale = cam.currentDistance * 0.00175;
+      const fwdScale = rightScale / Math.max(0.42, Math.sin(cam.currentPolar));
+
+      const worldDx = -rightX * dxPx * rightScale + fwdX * dyPx * fwdScale;
+      const worldDz = -rightZ * dxPx * rightScale + fwdZ * dyPx * fwdScale;
+
+      const anchorX = playerRef.current ? playerRef.current.group.position.x + 0.35 : 0;
+      const anchorZ = playerRef.current ? playerRef.current.group.position.z - 0.35 : 0;
+
+      const nextWorldX = THREE.MathUtils.clamp(
+        anchorX + cam.targetPanOffset.x + worldDx,
+        -CAM_PAN_BOUND_X,
+        CAM_PAN_BOUND_X
+      );
+      const nextWorldZ = THREE.MathUtils.clamp(
+        anchorZ + cam.targetPanOffset.z + worldDz,
+        -CAM_PAN_BOUND_Z,
+        CAM_PAN_BOUND_Z
+      );
+
+      cam.targetPanOffset.x = nextWorldX - anchorX;
+      cam.targetPanOffset.z = nextWorldZ - anchorZ;
+    };
+
+    // 1. PC Mouse Drag (Left = Orbit, Right or Shift+Left or Middle = Pan) & Wheel Zoom
+    let mouseDragMode: 'none' | 'orbit' | 'pan' = 'none';
+    let lastMouseX = 0;
+    let lastMouseY = 0;
+
+    const handleMouseDown = (e: MouseEvent) => {
+      if (!canControl3DRef.current || e.target !== domEl) return;
+      if (e.button === 2 || e.button === 1 || (e.button === 0 && e.shiftKey)) {
+        mouseDragMode = 'pan';
+      } else if (e.button === 0) {
+        mouseDragMode = 'orbit';
+      } else {
+        return;
+      }
+      lastMouseX = e.clientX;
+      lastMouseY = e.clientY;
+    };
+
+    const handleMouseMove = (e: MouseEvent) => {
+      if (mouseDragMode === 'none') return;
+      if (!canControl3DRef.current) {
+        mouseDragMode = 'none';
+        return;
+      }
+      const dx = e.clientX - lastMouseX;
+      const dy = e.clientY - lastMouseY;
+      lastMouseX = e.clientX;
+      lastMouseY = e.clientY;
+
+      const cam = cameraStateRef.current;
+      if (mouseDragMode === 'orbit') {
+        cam.targetAzimuth -= dx * 0.0065;
+        cam.targetPolar = THREE.MathUtils.clamp(
+          cam.targetPolar + dy * 0.0055,
+          CAM_MIN_POLAR,
+          CAM_MAX_POLAR
+        );
+      } else if (mouseDragMode === 'pan') {
+        applyPanScreenDelta(dx, dy);
+      }
+    };
+
+    const handleMouseUp = () => {
+      mouseDragMode = 'none';
+    };
+
+    const handleContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
+    };
+
+    const handleWheel = (e: WheelEvent) => {
+      if (!canControl3DRef.current) return;
+      e.preventDefault();
+      const normalizedDelta = e.deltaMode === 1 ? e.deltaY * 24 : e.deltaY;
+      const cam = cameraStateRef.current;
+      cam.targetDistance = THREE.MathUtils.clamp(
+        cam.targetDistance + normalizedDelta * 0.011,
+        CAM_MIN_DISTANCE,
+        CAM_MAX_DISTANCE
+      );
+    };
+
+    // 2. Mobile Multi-Touch Isolation (Tracked strictly by touch.identifier starting on domEl)
+    const activeCanvasTouches = new Map<number, { x: number; y: number }>();
+    let prevPinchDist = 0;
+    let prevMidX = 0;
+    let prevMidY = 0;
+
+    const syncTwoFingerMetrics = () => {
+      const pts = Array.from(activeCanvasTouches.values());
+      if (pts.length >= 2) {
+        prevPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        prevMidX = (pts[0].x + pts[1].x) * 0.5;
+        prevMidY = (pts[0].y + pts[1].y) * 0.5;
+      }
+    };
+
+    const handleTouchStart = (e: TouchEvent) => {
+      if (!canControl3DRef.current) return;
+      let addedCanvasTouch = false;
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const t = e.changedTouches[i];
+        if (t.target === domEl) {
+          activeCanvasTouches.set(t.identifier, { x: t.clientX, y: t.clientY });
+          addedCanvasTouch = true;
+        }
+      }
+      if (addedCanvasTouch) {
+        e.preventDefault();
+        if (activeCanvasTouches.size >= 2) {
+          syncTwoFingerMetrics();
+        }
+      }
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      if (activeCanvasTouches.size === 0) return;
+      if (!canControl3DRef.current) {
+        activeCanvasTouches.clear();
+        return;
+      }
+
+      let hasRelevantMove = false;
+      const cam = cameraStateRef.current;
+
+      if (activeCanvasTouches.size === 1) {
+        for (let i = 0; i < e.changedTouches.length; i++) {
+          const t = e.changedTouches[i];
+          const prev = activeCanvasTouches.get(t.identifier);
+          if (prev) {
+            const dx = t.clientX - prev.x;
+            const dy = t.clientY - prev.y;
+            prev.x = t.clientX;
+            prev.y = t.clientY;
+            cam.targetAzimuth -= dx * 0.0075;
+            cam.targetPolar = THREE.MathUtils.clamp(
+              cam.targetPolar + dy * 0.0065,
+              CAM_MIN_POLAR,
+              CAM_MAX_POLAR
+            );
+            hasRelevantMove = true;
+          }
+        }
+      } else {
+        for (let i = 0; i < e.changedTouches.length; i++) {
+          const t = e.changedTouches[i];
+          const prev = activeCanvasTouches.get(t.identifier);
+          if (prev) {
+            prev.x = t.clientX;
+            prev.y = t.clientY;
+            hasRelevantMove = true;
+          }
+        }
+        if (hasRelevantMove) {
+          const pts = Array.from(activeCanvasTouches.values());
+          const newDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+          const newMidX = (pts[0].x + pts[1].x) * 0.5;
+          const newMidY = (pts[0].y + pts[1].y) * 0.5;
+
+          if (prevPinchDist > 12 && newDist > 12) {
+            const scaleRatio = prevPinchDist / newDist;
+            cam.targetDistance = THREE.MathUtils.clamp(
+              cam.targetDistance * scaleRatio,
+              CAM_MIN_DISTANCE,
+              CAM_MAX_DISTANCE
+            );
+          }
+
+          const midDx = newMidX - prevMidX;
+          const midDy = newMidY - prevMidY;
+          applyPanScreenDelta(midDx, midDy);
+
+          prevPinchDist = newDist;
+          prevMidX = newMidX;
+          prevMidY = newMidY;
+        }
+      }
+
+      if (hasRelevantMove) {
+        e.preventDefault();
+      }
+    };
+
+    const handleTouchEndOrCancel = (e: TouchEvent) => {
+      let changed = false;
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const t = e.changedTouches[i];
+        if (activeCanvasTouches.delete(t.identifier)) {
+          changed = true;
+        }
+      }
+      if (changed) {
+        // Re-sync remaining fingers so lifting 1 finger from pinch-zoom never snaps single-finger orbit
+        for (let i = 0; i < e.touches.length; i++) {
+          const t = e.touches[i];
+          if (activeCanvasTouches.has(t.identifier)) {
+            activeCanvasTouches.set(t.identifier, { x: t.clientX, y: t.clientY });
+          }
+        }
+        if (activeCanvasTouches.size >= 2) {
+          syncTwoFingerMetrics();
+        } else {
+          prevPinchDist = 0;
+        }
+      }
+    };
+
+    domEl.addEventListener('mousedown', handleMouseDown);
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+    domEl.addEventListener('contextmenu', handleContextMenu);
+    domEl.addEventListener('wheel', handleWheel, { passive: false });
+    domEl.addEventListener('touchstart', handleTouchStart, { passive: false });
+    domEl.addEventListener('touchmove', handleTouchMove, { passive: false });
+    domEl.addEventListener('touchend', handleTouchEndOrCancel);
+    domEl.addEventListener('touchcancel', handleTouchEndOrCancel);
+
+    // Realistic Boundary Collision Check Helper aligned with actual furniture placements:
+    // Room floor bounds: X [-9.8, 9.8], Z [-7.5, 7.5]
+    // Desk block: X [-8.8, -4.2], Z [-5.6, -3.8]
+    // Booths block: X [-2.2, 2.2], Z [-5.8, -4.2]
+    // Ballot table: X [4.4, 6.6], Z [-5.4, -3.8]
+    // Billboard: X [5.4, 8.8], Z [0.4, 2.6]
+    const isWalkablePosition = (nx: number, nz: number): boolean => {
+      const isInsideRoom = nx > -9.8 && nx < 9.8 && nz > -7.5 && nz < 7.5;
+      if (!isInsideRoom) return false;
+      const hitsDesk = nx > -8.8 && nx < -4.2 && nz > -5.6 && nz < -3.8;
+      const hitsBooths = nx > -2.2 && nx < 2.2 && nz > -5.8 && nz < -4.2;
+      const hitsBoxTable = nx > 4.4 && nx < 6.6 && nz > -5.4 && nz < -3.8;
+      const hitsBillboard = nx > 5.4 && nx < 8.8 && nz > 0.4 && nz < 2.6;
+      return !hitsDesk && !hitsBooths && !hitsBoxTable && !hitsBillboard;
+    };
+
     // Animation & Input Render Loop
     const clock = new THREE.Clock();
     let frameId: number;
 
     const tick = () => {
       const delta = Math.min(clock.getDelta(), 0.1);
+      const camState = cameraStateRef.current;
+      const canControl = canControl3DRef.current && !isEditableInputFocused();
+      const keys = keysPressed.current;
 
-      // Handle Character Movement
+      // Keyboard Continuous Camera Controls (Q/E horizontal orbit, =/+ zoom in, -/_ zoom out)
+      if (canControl) {
+        if (keys['q']) {
+          camState.targetAzimuth -= 1.85 * delta;
+        }
+        if (keys['e']) {
+          camState.targetAzimuth += 1.85 * delta;
+        }
+        if (keys['='] || keys['+']) {
+          camState.targetDistance = THREE.MathUtils.clamp(
+            camState.targetDistance - 9.5 * delta,
+            CAM_MIN_DISTANCE,
+            CAM_MAX_DISTANCE
+          );
+        }
+        if (keys['-'] || keys['_']) {
+          camState.targetDistance = THREE.MathUtils.clamp(
+            camState.targetDistance + 9.5 * delta,
+            CAM_MIN_DISTANCE,
+            CAM_MAX_DISTANCE
+          );
+        }
+      }
+
+      // Smooth Exponential Damping on Spherical Camera Coordinates
+      camState.currentAzimuth = THREE.MathUtils.damp(
+        camState.currentAzimuth,
+        camState.targetAzimuth,
+        10.5,
+        delta
+      );
+      camState.currentPolar = THREE.MathUtils.damp(
+        camState.currentPolar,
+        camState.targetPolar,
+        10.5,
+        delta
+      );
+      camState.currentDistance = THREE.MathUtils.damp(
+        camState.currentDistance,
+        camState.targetDistance,
+        10.5,
+        delta
+      );
+
+      // Handle Character Movement (Camera-Relative Horizontal Azimuth Coordinates)
       const player = playerRef.current;
       if (player) {
         _playerDir.set(0, 0, 0);
 
-        // Keyboard WASD & Arrow Key Mapping (Quarter-view Aligned)
-        const keys = keysPressed.current;
-        if (keys['w'] || keys['arrowup']) {
-          _playerDir.x += 1;
-          _playerDir.z -= 1;
-        }
-        if (keys['s'] || keys['arrowdown']) {
-          _playerDir.x -= 1;
-          _playerDir.z += 1;
-        }
-        if (keys['a'] || keys['arrowleft']) {
-          _playerDir.x -= 1;
-          _playerDir.z -= 1;
-        }
-        if (keys['d'] || keys['arrowright']) {
-          _playerDir.x += 1;
-          _playerDir.z += 1;
+        let inputRight = 0;
+        let inputForward = 0;
+
+        if (canControl) {
+          if (keys['w'] || keys['arrowup']) inputForward += 1;
+          if (keys['s'] || keys['arrowdown']) inputForward -= 1;
+          if (keys['d'] || keys['arrowright']) inputRight += 1;
+          if (keys['a'] || keys['arrowleft']) inputRight -= 1;
+
+          // Virtual Joystick Input Mapping (Screen Space -> Camera-Relative Ground Plane)
+          const joy = joystickVector.current;
+          if (joy.x !== 0 || joy.y !== 0) {
+            inputRight += joy.x;
+            inputForward += -joy.y;
+          }
         }
 
-        // Virtual Joystick Input Mapping (Screen Space to Isometric Ground)
-        const joy = joystickVector.current;
-        if (joy.x !== 0 || joy.y !== 0) {
-          const isoX = (joy.x - joy.y) * 0.7071;
-          const isoZ = (joy.x + joy.y) * 0.7071;
-          _playerDir.x += isoX;
-          _playerDir.z += isoZ;
+        if (inputRight !== 0 || inputForward !== 0) {
+          const sinAz = Math.sin(camState.currentAzimuth);
+          const cosAz = Math.cos(camState.currentAzimuth);
+          const fwdX = -sinAz;
+          const fwdZ = -cosAz;
+          const rightX = cosAz;
+          const rightZ = -sinAz;
+
+          _playerDir.set(
+            rightX * inputRight + fwdX * inputForward,
+            0,
+            rightZ * inputRight + fwdZ * inputForward
+          );
         }
 
         const isMoving = _playerDir.lengthSq() > 0.001;
@@ -1458,24 +1844,33 @@ export default function App() {
         if (isMoving) {
           _playerDir.normalize();
 
-          const nextX = player.group.position.x + _playerDir.x * moveSpeed * delta;
-          const nextZ = player.group.position.z + _playerDir.z * moveSpeed * delta;
+          // Smoothly return any free-roam panOffset back to avatar center upon walking
+          camState.targetPanOffset.x = THREE.MathUtils.damp(
+            camState.targetPanOffset.x,
+            0,
+            7.5,
+            delta
+          );
+          camState.targetPanOffset.z = THREE.MathUtils.damp(
+            camState.targetPanOffset.z,
+            0,
+            7.5,
+            delta
+          );
 
-          // Realistic Boundary Collision Check aligned with actual furniture placements:
-          // Room floor bounds: X [-9.8, 9.8], Z [-7.5, 7.5]
-          // Desk block: X [-8.8, -4.2], Z [-5.6, -3.8]
-          // Booths block: X [-2.2, 2.2], Z [-5.8, -4.2]
-          // Ballot table: X [4.4, 6.6], Z [-5.4, -3.8]
-          // Billboard: X [5.4, 8.8], Z [0.4, 2.6]
-          const isInsideRoom = nextX > -9.8 && nextX < 9.8 && nextZ > -7.5 && nextZ < 7.5;
-          const hitsDesk = nextX > -8.8 && nextX < -4.2 && nextZ > -5.6 && nextZ < -3.8;
-          const hitsBooths = nextX > -2.2 && nextX < 2.2 && nextZ > -5.8 && nextZ < -4.2;
-          const hitsBoxTable = nextX > 4.4 && nextX < 6.6 && nextZ > -5.4 && nextZ < -3.8;
-          const hitsBillboard = nextX > 5.4 && nextX < 8.8 && nextZ > 0.4 && nextZ < 2.6;
+          const stepX = _playerDir.x * moveSpeed * delta;
+          const stepZ = _playerDir.z * moveSpeed * delta;
+          const curX = player.group.position.x;
+          const curZ = player.group.position.z;
 
-          if (isInsideRoom && !hitsDesk && !hitsBooths && !hitsBoxTable && !hitsBillboard) {
-            player.group.position.x = nextX;
-            player.group.position.z = nextZ;
+          // Axis-independent sliding collision so diagonal camera-relative movement glides smoothly along walls & windows
+          if (isWalkablePosition(curX + stepX, curZ + stepZ)) {
+            player.group.position.x = curX + stepX;
+            player.group.position.z = curZ + stepZ;
+          } else if (isWalkablePosition(curX + stepX, curZ)) {
+            player.group.position.x = curX + stepX;
+          } else if (isWalkablePosition(curX, curZ + stepZ)) {
+            player.group.position.z = curZ + stepZ;
           }
 
           const targetAngle = Math.atan2(_playerDir.x, _playerDir.z);
@@ -1533,23 +1928,91 @@ export default function App() {
           }
         }
 
-        // Smooth Quarter-view Camera Tracking (Keeps all 4 zones naturally visible)
-        _targetCamPos.set(
-          player.group.position.x - 3.8,
-          player.group.position.y + 7.8,
-          player.group.position.z + 7.8
+        // Smooth Spherical Orbit + Pan Camera Tracking around Avatar Focus
+        const desiredBaseX = player.group.position.x + 0.35;
+        const desiredBaseY = player.group.position.y + CAM_FOCUS_HEIGHT;
+        const desiredBaseZ = player.group.position.z - 0.35;
+
+        camState.baseFocus.x = THREE.MathUtils.damp(camState.baseFocus.x, desiredBaseX, 8.5, delta);
+        camState.baseFocus.y = THREE.MathUtils.damp(camState.baseFocus.y, desiredBaseY, 8.5, delta);
+        camState.baseFocus.z = THREE.MathUtils.damp(camState.baseFocus.z, desiredBaseZ, 8.5, delta);
+
+        camState.currentPanOffset.x = THREE.MathUtils.damp(
+          camState.currentPanOffset.x,
+          camState.targetPanOffset.x,
+          10.0,
+          delta
         );
-        _targetLookAt.set(
-          player.group.position.x + 0.5,
-          player.group.position.y + 0.8,
-          player.group.position.z - 0.5
+        camState.currentPanOffset.z = THREE.MathUtils.damp(
+          camState.currentPanOffset.z,
+          camState.targetPanOffset.z,
+          10.0,
+          delta
         );
 
-        _currentCamPos.copy(camera.position).lerp(_targetCamPos, 0.08);
-        _currentLookAt.copy(camera.position).lerp(_targetLookAt, 0.08);
+        _camFocusWorld.set(
+          THREE.MathUtils.clamp(
+            camState.baseFocus.x + camState.currentPanOffset.x,
+            -CAM_PAN_BOUND_X,
+            CAM_PAN_BOUND_X
+          ),
+          camState.baseFocus.y,
+          THREE.MathUtils.clamp(
+            camState.baseFocus.z + camState.currentPanOffset.z,
+            -CAM_PAN_BOUND_Z,
+            CAM_PAN_BOUND_Z
+          )
+        );
 
-        camera.position.copy(_currentCamPos);
-        camera.lookAt(_targetLookAt);
+        const horizDist = Math.cos(camState.currentPolar) * camState.currentDistance;
+        const vertHeight = Math.sin(camState.currentPolar) * camState.currentDistance;
+
+        camera.position.set(
+          _camFocusWorld.x + Math.sin(camState.currentAzimuth) * horizDist,
+          Math.max(0.45, _camFocusWorld.y + vertHeight),
+          _camFocusWorld.z + Math.cos(camState.currentAzimuth) * horizDist
+        );
+        camera.lookAt(_camFocusWorld);
+
+        // Update Smart Wall Cutaway Occlusion when camera orbits behind exterior walls
+        envResultRef.current?.updateWallCutaway(camera.position, _camFocusWorld, delta);
+
+        // Update 3D-to-2D Projected Avatar Anchor Chip (shown when panned away; strictly hidden if behind camera z > 1)
+        const avatarBadgeEl = pannedAvatarBadgeRef.current;
+        if (avatarBadgeEl) {
+          const panDistSq =
+            camState.currentPanOffset.x * camState.currentPanOffset.x +
+            camState.currentPanOffset.z * camState.currentPanOffset.z;
+          if (panDistSq > 4.2 && canControl3DRef.current) {
+            _projectedAvatarPos.set(
+              player.group.position.x,
+              player.group.position.y + 2.35,
+              player.group.position.z
+            );
+            _projectedAvatarPos.project(camera);
+
+            // Behind-camera clipping guard: hide immediately whenever projected NDC z > 1 (or outside frustum depth)
+            if (_projectedAvatarPos.z > 1 || _projectedAvatarPos.z < -1) {
+              avatarBadgeEl.style.display = 'none';
+            } else {
+              const screenX = (_projectedAvatarPos.x * 0.5 + 0.5) * container.clientWidth;
+              const screenY = (-_projectedAvatarPos.y * 0.5 + 0.5) * container.clientHeight;
+              if (
+                screenX < -60 ||
+                screenX > container.clientWidth + 60 ||
+                screenY < -40 ||
+                screenY > container.clientHeight + 40
+              ) {
+                avatarBadgeEl.style.display = 'none';
+              } else {
+                avatarBadgeEl.style.display = 'inline-flex';
+                avatarBadgeEl.style.transform = `translate3d(${screenX}px, ${screenY}px, 0) translate(-50%, -100%)`;
+              }
+            }
+          } else {
+            avatarBadgeEl.style.display = 'none';
+          }
+        }
 
         // 100% Exact Proximity Detection referencing environment.ts stationLocations
         const pos = player.group.position;
@@ -1655,6 +2118,15 @@ export default function App() {
     return () => {
       cancelAnimationFrame(frameId);
       window.removeEventListener('resize', handleResize);
+      domEl.removeEventListener('mousedown', handleMouseDown);
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+      domEl.removeEventListener('contextmenu', handleContextMenu);
+      domEl.removeEventListener('wheel', handleWheel);
+      domEl.removeEventListener('touchstart', handleTouchStart);
+      domEl.removeEventListener('touchmove', handleTouchMove);
+      domEl.removeEventListener('touchend', handleTouchEndOrCancel);
+      domEl.removeEventListener('touchcancel', handleTouchEndOrCancel);
       scene.remove(hemiLight, dirLight);
       envTexture.dispose();
       renderer.dispose();
@@ -1782,6 +2254,10 @@ export default function App() {
       playerRef.current.lookAtAngle(Math.PI);
       lastBroadcastPosRef.current = { x: spawnPos.x, z: spawnPos.z, rotY: Math.PI };
     }
+    cameraStateRef.current.targetPanOffset.set(0, 0, 0);
+    if (isNewPoll) {
+      handleCameraReset();
+    }
 
     setLobbyResultsPoll(null);
     setHasEntered(true);
@@ -1865,7 +2341,7 @@ export default function App() {
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-slate-950 text-slate-100 select-none">
       {/* 3D WebGL Canvas Mount Container */}
-      <div ref={canvasMountRef} className="absolute inset-0 w-full h-full" />
+      <div ref={canvasMountRef} className="absolute inset-0 w-full h-full touch-none" />
 
       {/* 1. Initial Avatar Selection & Polling Station Lobby Modal */}
       {(!hasEntered || isLobbyOpen) && (
@@ -1981,6 +2457,90 @@ export default function App() {
             setIsLobbyOpen(true);
           }}
         />
+      )}
+
+      {/* 2-B. Projected 3D-to-2D Avatar Return Chip (only visible when panned away; clipped if behind camera z > 1) */}
+      <button
+        ref={pannedAvatarBadgeRef}
+        type="button"
+        onClick={() => {
+          sounds.playClick();
+          cameraStateRef.current.targetPanOffset.set(0, 0, 0);
+        }}
+        className="hidden absolute top-0 left-0 z-20 items-center gap-1 px-2.5 py-1 rounded-full bg-slate-900/85 hover:bg-sky-600/90 border border-sky-400/50 text-sky-200 hover:text-white text-[11px] font-bold shadow-lg backdrop-blur-sm pointer-events-auto cursor-pointer whitespace-nowrap transition-colors"
+        title="클릭하여 내 아바타 중심으로 초점 복귀"
+      >
+        <span>📍 내 아바타로 복귀</span>
+      </button>
+
+      {/* 2-C. Right-Edge Slim Camera Quick-Control Capsule (Positioned cleanly between Top HUD & Bottom Emote Dock) */}
+      {hasEntered && !isLobbyOpen && (
+        <div
+          className="absolute right-2.5 sm:right-4 top-1/2 -translate-y-1/2 z-30 pointer-events-auto"
+          aria-label="360도 시점 빠른 조작"
+        >
+          <div className="flex flex-col items-center gap-1 sm:gap-1.5 bg-slate-900/72 backdrop-blur-md border border-slate-700/80 rounded-2xl p-1 sm:p-1.5 shadow-xl">
+            <button
+              type="button"
+              onClick={() => {
+                sounds.playClick();
+                handleCameraZoomIn();
+              }}
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-slate-800/85 hover:bg-sky-500/25 border border-slate-700 hover:border-sky-400/50 text-slate-100 hover:text-sky-200 flex items-center justify-center transition active:scale-95 cursor-pointer"
+              title="화면 확대 (줌인 · + 키)"
+              aria-label="화면 확대"
+            >
+              <Plus className="w-4 h-4 stroke-[2.5]" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                sounds.playClick();
+                handleCameraZoomOut();
+              }}
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-slate-800/85 hover:bg-sky-500/25 border border-slate-700 hover:border-sky-400/50 text-slate-100 hover:text-sky-200 flex items-center justify-center transition active:scale-95 cursor-pointer"
+              title="화면 축소 (줌아웃 · - 키)"
+              aria-label="화면 축소"
+            >
+              <Minus className="w-4 h-4 stroke-[2.5]" />
+            </button>
+
+            <div className="w-5 h-px bg-slate-700/80 my-0.5" />
+
+            <button
+              type="button"
+              onClick={() => {
+                sounds.playClick();
+                handleCameraRotate90();
+              }}
+              className="w-8 h-9 sm:w-9 sm:h-10 rounded-xl bg-slate-800/85 hover:bg-sky-500/25 border border-slate-700 hover:border-sky-400/50 text-slate-100 hover:text-sky-200 flex flex-col items-center justify-center gap-0.5 transition active:scale-95 cursor-pointer"
+              title="시점 90° 회전 (왼쪽 창가 및 투표소 사방 둘러보기 · Q/E 키)"
+              aria-label="시점 90도 회전"
+            >
+              <RotateCw className="w-3.5 h-3.5 text-sky-300 stroke-[2.4]" />
+              <span className="text-[9px] font-extrabold leading-none tracking-tight text-slate-200">
+                90°
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                sounds.playClick();
+                handleCameraReset();
+              }}
+              className="w-8 h-9 sm:w-9 sm:h-10 rounded-xl bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/45 hover:border-sky-300 text-sky-200 hover:text-white flex flex-col items-center justify-center gap-0.5 transition active:scale-95 cursor-pointer"
+              title="기본 쿼터뷰 시점 및 초점 초기화 (R 키)"
+              aria-label="기본 시점 초기화"
+            >
+              <Crosshair className="w-3.5 h-3.5 text-sky-300 stroke-[2.4]" />
+              <span className="text-[9px] font-extrabold leading-none tracking-tight">
+                기본
+              </span>
+            </button>
+          </div>
+        </div>
       )}
 
       {/* 3. Mobile Virtual Joystick (bottom-left) */}

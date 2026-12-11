@@ -493,7 +493,11 @@ export const CollapsibleHUD: React.FC<CollapsibleHUDProps> = ({
             <ul className="space-y-2.5 text-xs text-slate-300 mb-5 leading-relaxed">
               <li className="flex gap-2">
                 <strong className="text-sky-300 shrink-0">이동:</strong>
-                <span>PC 키보드 <strong>W, A, S, D</strong> 또는 <strong>방향키</strong> / 모바일 좌측 하단 가상 조이스틱</span>
+                <span>PC 키보드 <strong>W, A, S, D</strong> 또는 <strong>방향키</strong> / 모바일 좌측 하단 가상 조이스틱 (현재 바라보는 화면 방향 기준 이동)</span>
+              </li>
+              <li className="flex gap-2">
+                <strong className="text-sky-300 shrink-0">360° 시점:</strong>
+                <span>PC <strong>마우스 좌클릭 드래그</strong>(회전)·<strong>우클릭/Shift 드래그</strong>(패닝)·<strong>휠/+/-</strong>(줌)·<strong>Q/E</strong>(회전)·<strong>R</strong>(기본 시점) / 모바일 <strong>한 손가락 드래그</strong>·<strong>두 손가락 핀치 줌/패닝</strong> 및 우측 퀵 시점 버튼</span>
               </li>
               <li className="flex gap-2">
                 <strong className="text-sky-300 shrink-0">상호작용:</strong>
@@ -541,20 +545,24 @@ export const CollapsibleHUD: React.FC<CollapsibleHUDProps> = ({
           {!isBottomCollapsed && (
             <div className="w-full flex items-center justify-between gap-3 bg-slate-900/85 border border-slate-700/80 rounded-2xl p-3 shadow-2xl backdrop-blur-md">
               {/* Desktop keyboard hint */}
-              <div className="hidden sm:flex items-center gap-2 text-xs text-slate-400">
-                <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-[11px] text-slate-300">
-                  W A S D
+              <div className="hidden sm:flex items-center gap-1.5 text-xs text-slate-400">
+                <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-[11px] text-slate-300">
+                  WASD
                 </span>
                 <span>이동</span>
-                <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-[11px] text-slate-300 ml-1">
+                <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-[11px] text-slate-300 ml-0.5">
+                  드래그·Q/E
+                </span>
+                <span>시점</span>
+                <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-[11px] text-slate-300 ml-0.5">
                   Space
                 </span>
                 <span>상호작용</span>
               </div>
 
               {/* Mobile text */}
-              <div className="sm:hidden text-xs text-slate-400">
-                <span>조이스틱으로 이동</span>
+              <div className="sm:hidden text-[11px] text-slate-400">
+                <span>조이스틱 이동 · 화면 드래그 시점</span>
               </div>
 
               {/* Right dock controls */}
