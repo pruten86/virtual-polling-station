@@ -1,5 +1,17 @@
-import { PollStation, Candidate, PollChannelData, normalizeResultVisibility } from '../types';
+import {
+  PollStation,
+  Candidate,
+  PollChannelData,
+  normalizeResultVisibility,
+  parsePollThemeAndDescription,
+  encodePollDescriptionWithTheme,
+} from '../types';
 import { supabase, isSupabaseConfigured, ensureAnonymousAuth, GuestbookEntry } from '../lib/supabase';
+import {
+  getCinemaPresetPosterDataUrl,
+  getLocalCandidatePoster,
+  saveLocalCandidatePostersForPoll,
+} from '../utils/candidateImage';
 
 const ADJECTIVES = [
   '소신 있는',
@@ -199,6 +211,132 @@ export function isRemovedOfficialPoll(
 const WINTER_SNACKS_GRID_SRC = '/images/winter-snacks.jpg';
 const LUNCH_MENUS_GRID_SRC = '/images/lunch-menus.png';
 const DINNER_MENUS_GRID_SRC = '/images/dinner-menus.png';
+
+export const FEATURED_CINEMA_POLL_ID = 'poll-cinema-tolerance';
+export const FEATURED_CINEMA_DEFAULT_ADMIN_PIN = '1234';
+const FEATURED_CINEMA_INITIAL_DEADLINE = new Date('2027-01-15T23:59:59+09:00').getTime();
+const STORAGE_KEY_DELETED_FEATURED_CINEMA = 'vps_deleted_featured_cinema_v1';
+
+export function isFeaturedCinemaPollDeletedLocally(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return localStorage.getItem(STORAGE_KEY_DELETED_FEATURED_CINEMA) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function resolveFeaturedCinemaDefaultPoster(
+  candidateId?: string | null,
+  title?: string | null,
+  symbolNumber?: number
+): string | undefined {
+  const id = (candidateId || '').trim();
+  const t = (title || '').trim();
+  if (id === 'poll-cinema-tolerance-c1' || t.includes('가능한 사랑') || symbolNumber === 1) {
+    return getCinemaPresetPosterDataUrl('possible_love') || undefined;
+  }
+  if (id === 'poll-cinema-tolerance-c2' || t.includes('헤어질 결심') || symbolNumber === 2) {
+    return getCinemaPresetPosterDataUrl('decision_to_leave') || undefined;
+  }
+  if (id === 'poll-cinema-tolerance-c3' || t.includes('사랑의 블랙홀') || symbolNumber === 3) {
+    return getCinemaPresetPosterDataUrl('groundhog_day') || undefined;
+  }
+  return undefined;
+}
+
+export function buildDefaultFeaturedCinemaPoll(): PollStation {
+  return {
+    id: FEATURED_CINEMA_POLL_ID,
+    title: '[인문스테디-똘레랑스] 번개 영화모임 상영작 투표',
+    theme: 'cinema',
+    description:
+      "모임과 뒤풀이에서 언급된 작품 중 이번 영화 번개에서 함께 보고 이야기 나누고 싶은 영화에 소중한 한 표('卜')를 찍어주세요!",
+    category: 'public',
+    adminPin: FEATURED_CINEMA_DEFAULT_ADMIN_PIN,
+    maxVoters: 100,
+    createdAt: '2026-12-30',
+    isOfficial: false,
+    isCustom: true,
+    durationHours: 72,
+    expiresAt: FEATURED_CINEMA_INITIAL_DEADLINE,
+    resultVisibility: 'realtime',
+    candidates: [
+      {
+        id: 'poll-cinema-tolerance-c1',
+        symbolNumber: 1,
+        party: '이창동 감독 · 드라마',
+        title: '가능한 사랑 (2026)',
+        subtitle:
+          '해고 노동자 부부가 다큐멘터리 촬영에 응하며 감독 부부와 얽히는 이야기. 서로 다른 삶의 조건 속에서 이해와 사랑이 과연 가능한지 묻는 신작 (전도연·설경구·조인성·조여정)',
+        badgeColor: 'amber',
+        accentBg: '#d97706',
+        description:
+          '해고 노동자 부부가 다큐멘터리 촬영에 응하며 감독 부부와 얽히는 이야기. 서로 다른 삶의 조건 속에서 이해와 사랑이 과연 가능한지 묻는 신작 (전도연·설경구·조인성·조여정)',
+        votes: 0,
+        imageUrl: resolveFeaturedCinemaDefaultPoster('poll-cinema-tolerance-c1', '가능한 사랑 (2026)', 1),
+      },
+      {
+        id: 'poll-cinema-tolerance-c2',
+        symbolNumber: 2,
+        party: '박찬욱 감독 · 미스터리 멜로',
+        title: '헤어질 결심 (2022)',
+        subtitle:
+          '산 정상 추락 변사 사건을 맡은 형사 해준(박해일)이 사망자의 아내 서래(탕웨이)를 만나 의심과 관심을 동시에 품게 되는 서스펜스 멜로. 여운 짙은 대사로 감상 후 대화 나누기 좋은 작품',
+        badgeColor: 'blue',
+        accentBg: '#0284c7',
+        description:
+          '산 정상 추락 변사 사건을 맡은 형사 해준(박해일)이 사망자의 아내 서래(탕웨이)를 만나 의심과 관심을 동시에 품게 되는 서스펜스 멜로. 여운 짙은 대사로 감상 후 대화 나누기 좋은 작품',
+        votes: 0,
+        imageUrl: resolveFeaturedCinemaDefaultPoster('poll-cinema-tolerance-c2', '헤어질 결심 (2022)', 2),
+      },
+      {
+        id: 'poll-cinema-tolerance-c3',
+        symbolNumber: 3,
+        party: '로맨틱 코미디 · 타임루프',
+        title: '사랑의 블랙홀 (1993)',
+        subtitle:
+          '자고 일어나면 매일 똑같은 날, 똑같은 장소에서 눈을 뜨는 기상캐스터가 반복되는 하루 속에서 삶의 태도와 진정한 사랑을 깨달아가는 유쾌하고 철학적인 명작 (빌 머레이·앤디 맥도웰)',
+        badgeColor: 'purple',
+        accentBg: '#7c3aed',
+        description:
+          '자고 일어나면 매일 똑같은 날, 똑같은 장소에서 눈을 뜨는 기상캐스터가 반복되는 하루 속에서 삶의 태도와 진정한 사랑을 깨달아가는 유쾌하고 철학적인 명작 (빌 머레이·앤디 맥도웰)',
+        votes: 0,
+        imageUrl: resolveFeaturedCinemaDefaultPoster('poll-cinema-tolerance-c3', '사랑의 블랙홀 (1993)', 3),
+      },
+    ],
+  };
+}
+
+export function hydrateFeaturedCinemaPollDefaults(poll: PollStation): PollStation {
+  if (poll.id !== FEATURED_CINEMA_POLL_ID) return poll;
+  return {
+    ...poll,
+    theme: poll.theme || 'cinema',
+    adminPin: poll.adminPin || FEATURED_CINEMA_DEFAULT_ADMIN_PIN,
+    isCustom: true,
+    isOfficial: false,
+    candidates: poll.candidates.map((c, idx) => {
+      const localCachedPoster = getLocalCandidatePoster(c.id);
+      const fallbackPoster = resolveFeaturedCinemaDefaultPoster(
+        c.id,
+        c.title,
+        c.symbolNumber || idx + 1
+      );
+      return {
+        ...c,
+        imageUrl: c.imageUrl || localCachedPoster || fallbackPoster,
+      };
+    }),
+  };
+}
+
+export function prioritizeFeaturedCinemaPollFirst(polls: PollStation[]): PollStation[] {
+  const idx = polls.findIndex((p) => p.id === FEATURED_CINEMA_POLL_ID);
+  if (idx <= 0) return polls;
+  const featured = polls[idx];
+  return [featured, ...polls.slice(0, idx), ...polls.slice(idx + 1)];
+}
 
 export const PRESET_POLLS: PollStation[] = [
   {
@@ -823,6 +961,8 @@ export function getAllPolls(): PollStation[] {
       : p
   );
 
+  const featuredDeleted = isFeaturedCinemaPollDeletedLocally();
+
   try {
     // Clean up any stale localStorage tally/channel records for removed official polls
     REMOVED_OFFICIAL_POLL_IDS.forEach((removedId) => {
@@ -841,25 +981,81 @@ export function getAllPolls(): PollStation[] {
       // Preserve ALL custom polls including expired ones so results remain inspectable in Lobby
       const customPolls = cleanedParsed
         .filter((p) => p.isCustom)
-        .map((p) => (closedOverrides[p.id] ? { ...p, expiresAt: closedOverrides[p.id] } : p));
+        .map((p) => {
+          const { theme, cleanDescription } = parsePollThemeAndDescription(p.description, p.theme);
+          const baseCustom: PollStation = {
+            ...p,
+            theme,
+            description: cleanDescription,
+            candidates: (p.candidates || []).map((c) => ({
+              ...c,
+              imageUrl: c.imageUrl || getLocalCandidatePoster(c.id),
+            })),
+            ...(closedOverrides[p.id] ? { expiresAt: closedOverrides[p.id] } : {}),
+          };
+          return hydrateFeaturedCinemaPollDefaults(baseCustom);
+        });
 
-      return [...presetsWithOverrides, ...customPolls];
+      const hasFeaturedInCustom = customPolls.some((p) => p.id === FEATURED_CINEMA_POLL_ID);
+      const featuredFallback =
+        !hasFeaturedInCustom && !featuredDeleted
+          ? [
+              hydrateFeaturedCinemaPollDefaults({
+                ...buildDefaultFeaturedCinemaPoll(),
+                ...(closedOverrides[FEATURED_CINEMA_POLL_ID]
+                  ? { expiresAt: closedOverrides[FEATURED_CINEMA_POLL_ID] }
+                  : {}),
+              }),
+            ]
+          : [];
+
+      return prioritizeFeaturedCinemaPollFirst([
+        ...featuredFallback,
+        ...presetsWithOverrides,
+        ...customPolls,
+      ]);
     }
   } catch {
     // ignore
   }
+
+  if (!featuredDeleted) {
+    const defaultFeatured = hydrateFeaturedCinemaPollDefaults({
+      ...buildDefaultFeaturedCinemaPoll(),
+      ...(closedOverrides[FEATURED_CINEMA_POLL_ID]
+        ? { expiresAt: closedOverrides[FEATURED_CINEMA_POLL_ID] }
+        : {}),
+    });
+    return [defaultFeatured, ...presetsWithOverrides];
+  }
+
   return presetsWithOverrides;
 }
 
 export function savePoll(poll: PollStation): void {
+  const { theme, cleanDescription } = parsePollThemeAndDescription(poll.description, poll.theme);
+  const normalizedPoll: PollStation = {
+    ...poll,
+    theme,
+    description: cleanDescription,
+  };
+  if (normalizedPoll.id === FEATURED_CINEMA_POLL_ID) {
+    try {
+      localStorage.removeItem(STORAGE_KEY_DELETED_FEATURED_CINEMA);
+    } catch {
+      // ignore
+    }
+  }
+  saveLocalCandidatePostersForPoll(normalizedPoll.candidates || []);
+
   const current = getAllPolls();
-  const existingIdx = current.findIndex((p) => p.id === poll.id);
+  const existingIdx = current.findIndex((p) => p.id === normalizedPoll.id);
   let updated: PollStation[];
   if (existingIdx >= 0) {
     updated = [...current];
-    updated[existingIdx] = poll;
+    updated[existingIdx] = normalizedPoll;
   } else {
-    updated = [...current, poll];
+    updated = [...current, normalizedPoll];
   }
 
   // Only store custom polls to keep preset polls authoritative
@@ -873,6 +1069,9 @@ export function savePoll(poll: PollStation): void {
 
 export function deletePoll(pollId: string): void {
   try {
+    if (pollId === FEATURED_CINEMA_POLL_ID) {
+      localStorage.setItem(STORAGE_KEY_DELETED_FEATURED_CINEMA, 'true');
+    }
     const raw = localStorage.getItem(STORAGE_KEY_POLLS);
     if (raw) {
       const parsed = JSON.parse(raw) as PollStation[];
@@ -1362,10 +1561,15 @@ export async function fetchPollsAsync(): Promise<PollStation[]> {
         (a, b) => a.symbolNumber - b.symbolNumber
       );
       const isOfficial = row.category === 'official';
+      const { theme, cleanDescription } = parsePollThemeAndDescription(
+        row.description,
+        row.theme ?? localMatch?.theme
+      );
       return {
         id: row.id,
         title: row.title,
-        description: row.description || '',
+        description: cleanDescription,
+        theme,
         category: row.category || 'public',
         maxVoters: Number(row.max_voters) || 100,
         createdAt: row.created_at ? row.created_at.split('T')[0] : '2026-11-08',
@@ -1400,41 +1604,137 @@ export async function fetchPollsAsync(): Promise<PollStation[]> {
 }
 
 /**
- * Save poll to local storage and Supabase
+ * Save poll (create or edit) to local storage and Supabase, syncing theme, deadline, private accessCode, and candidate posters
  */
 export async function savePollAsync(poll: PollStation): Promise<void> {
-  // Always save locally first
+  // Always save locally first (also updates local candidate poster cache)
   savePoll(poll);
 
   if (isSupabaseConfigured && supabase && poll.isCustom) {
     try {
-      // Upsert poll with result_visibility and safe fallback if column doesn't exist yet
-      const basePollRow = {
-        id: poll.id,
+      const encodedDescription = encodePollDescriptionWithTheme(poll.description, poll.theme);
+      const resolvedVisibility = normalizeResultVisibility(poll.resultVisibility);
+      const resolvedAccessCode =
+        poll.category === 'private' && poll.accessCode ? poll.accessCode.trim() : null;
+
+      const baseUpdateFields: Record<string, any> = {
         title: poll.title,
-        description: poll.description,
+        description: encodedDescription,
         category: poll.category,
         max_voters: poll.maxVoters,
         duration_hours: Math.max(1, Math.round(poll.durationHours || 24)),
         expires_at: poll.expiresAt ? new Date(poll.expiresAt).toISOString() : null,
+      };
+
+      const fullUpsertRow: Record<string, any> = {
+        id: poll.id,
+        ...baseUpdateFields,
+        result_visibility: resolvedVisibility,
+        access_code: resolvedAccessCode,
+        ...(poll.adminPin ? { admin_pin: poll.adminPin } : {}),
         created_at: new Date().toISOString(),
       };
-      const { error: pollUpsertErr } = await supabase.from('polls').upsert([
-        {
-          ...basePollRow,
-          result_visibility: normalizeResultVisibility(poll.resultVisibility),
-        },
-      ]);
-      if (
-        pollUpsertErr &&
-        (pollUpsertErr.code === '42703' ||
-          pollUpsertErr.code === 'PGRST204' ||
-          (pollUpsertErr.message || '').includes('result_visibility'))
-      ) {
-        await supabase.from('polls').upsert([basePollRow]);
+
+      // Check if poll row already exists so we preserve original created_at/owner_id on edits
+      const { data: existingRow } = await supabase
+        .from('polls')
+        .select('id')
+        .eq('id', poll.id)
+        .maybeSingle();
+
+      const isMissingCol = (err: any) =>
+        Boolean(
+          err &&
+            (err.code === '42703' ||
+              err.code === 'PGRST204' ||
+              (err.message || '').includes('result_visibility') ||
+              (err.message || '').includes('access_code') ||
+              (err.message || '').includes('admin_pin'))
+        );
+
+      if (existingRow) {
+        let updErr = (
+          await supabase
+            .from('polls')
+            .update({
+              ...baseUpdateFields,
+              result_visibility: resolvedVisibility,
+              access_code: resolvedAccessCode,
+              ...(poll.adminPin ? { admin_pin: poll.adminPin } : {}),
+            })
+            .eq('id', poll.id)
+        ).error;
+
+        if (isMissingCol(updErr)) {
+          updErr = (
+            await supabase
+              .from('polls')
+              .update({
+                ...baseUpdateFields,
+                result_visibility: resolvedVisibility,
+                access_code: resolvedAccessCode,
+              })
+              .eq('id', poll.id)
+          ).error;
+        }
+        if (isMissingCol(updErr)) {
+          updErr = (
+            await supabase
+              .from('polls')
+              .update({
+                ...baseUpdateFields,
+                access_code: resolvedAccessCode,
+              })
+              .eq('id', poll.id)
+          ).error;
+        }
+        if (isMissingCol(updErr)) {
+          await supabase.from('polls').update(baseUpdateFields).eq('id', poll.id);
+        }
+      } else {
+        let insErr = (await supabase.from('polls').upsert([fullUpsertRow])).error;
+        if (isMissingCol(insErr)) {
+          const { admin_pin: _ap, ...noPin } = fullUpsertRow;
+          insErr = (await supabase.from('polls').upsert([noPin])).error;
+          if (isMissingCol(insErr)) {
+            const { result_visibility: _rv, ...noVis } = noPin;
+            insErr = (await supabase.from('polls').upsert([noVis])).error;
+            if (isMissingCol(insErr)) {
+              const { access_code: _ac, ...minimal } = noVis;
+              await supabase.from('polls').upsert([minimal]);
+            }
+          }
+        }
       }
 
-      // Upsert options preserving party and optional image_url with schema fallback
+      // Remove any deleted candidate rows if candidate count decreased during editing
+      const { data: existingOpts } = await supabase
+        .from('poll_options')
+        .select('id')
+        .eq('poll_id', poll.id);
+      if (existingOpts && existingOpts.length > 0) {
+        const keepIds = new Set(poll.candidates.map((c) => c.id));
+        const removedIds = existingOpts
+          .map((o: any) => String(o.id))
+          .filter((id) => !keepIds.has(id));
+        if (removedIds.length > 0) {
+          const { error: delOptErr } = await supabase
+            .from('poll_options')
+            .delete()
+            .eq('poll_id', poll.id)
+            .in('id', removedIds);
+          if (delOptErr) {
+            await supabase.from('votes').delete().eq('poll_id', poll.id).in('option_id', removedIds);
+            await supabase
+              .from('poll_options')
+              .delete()
+              .eq('poll_id', poll.id)
+              .in('id', removedIds);
+          }
+        }
+      }
+
+      // Upsert options preserving party and image_url (explicit null clears removed poster in DB)
       const optionRowsFull = poll.candidates.map((c, idx) => ({
         id: c.id,
         poll_id: poll.id,
@@ -1446,7 +1746,7 @@ export async function savePollAsync(poll: PollStation): Promise<void> {
         badge_color: c.badgeColor,
         accent_bg: c.accentBg,
         vote_count: c.votes || 0,
-        ...(c.imageUrl ? { image_url: c.imageUrl } : {}),
+        image_url: c.imageUrl || null,
       }));
 
       let optErr = (await supabase.from('poll_options').upsert(optionRowsFull)).error;

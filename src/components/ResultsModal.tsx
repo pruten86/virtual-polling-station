@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   Candidate,
   PollChannelData,
+  PollTheme,
   ResultVisibility,
   normalizeResultVisibility,
   hasCandidateImage,
@@ -55,6 +56,7 @@ import {
 interface ResultsModalProps {
   candidates: Candidate[];
   pollTitle?: string;
+  pollTheme?: PollTheme;
   pollId?: string;
   maxVoters?: number;
   userVoteId: string | null;
@@ -83,6 +85,7 @@ interface ResultsModalProps {
 export const ResultsModal: React.FC<ResultsModalProps> = ({
   candidates,
   pollTitle,
+  pollTheme = 'classic',
   pollId = 'poll-default',
   maxVoters = 100,
   userVoteId,
@@ -108,6 +111,7 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
   initialOpenOfficialDocs = false,
 }) => {
   const isResultsSealed = normalizeResultVisibility(resultVisibility) === 'after_close' && !isClosed;
+  const isCinema = pollTheme === 'cinema';
 
   // View mode for official polls: 'cumulative' or channel index number (1, 2, 3...)
   const [selectedChannelView, setSelectedChannelView] = useState<'cumulative' | number>('cumulative');
@@ -311,6 +315,7 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
       isClosed,
       closedAt: expiresAt,
       isPermanent,
+      theme: pollTheme,
     };
 
     const renderPromise =
@@ -331,7 +336,7 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isDocsModalOpen, isResultsSealed, docsTab, pollTitle, displayedCandidates, winnerSummary, isClosed, expiresAt, isPermanent]);
+  }, [isDocsModalOpen, isResultsSealed, docsTab, pollTitle, pollTheme, displayedCandidates, winnerSummary, isClosed, expiresAt, isPermanent]);
 
   const handleDownloadOfficialImage = async () => {
     sounds.playClick();
@@ -352,6 +357,7 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
       isClosed,
       closedAt: expiresAt,
       isPermanent,
+      theme: pollTheme,
     };
     const canvas =
       docsTab === 'certificate'
@@ -615,7 +621,13 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
                 }`}
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  {winnerSummary.winners[0] && hasCandidateImage(winnerSummary.winners[0]) ? (
+                  {winnerSummary.winners[0] && isCinema ? (
+                    <CandidateThumbnail
+                      candidate={winnerSummary.winners[0]}
+                      isCinema
+                      className="w-11 h-[66px] aspect-[2/3] rounded-md border-2 border-amber-400/80 shadow-md"
+                    />
+                  ) : winnerSummary.winners[0] && hasCandidateImage(winnerSummary.winners[0]) ? (
                     <CandidateThumbnail
                       candidate={winnerSummary.winners[0]}
                       className="w-11 h-11 rounded-full border-2 border-amber-400/80 shadow-md"
@@ -697,11 +709,19 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
                   >
                     <div className="flex items-center justify-between mb-1.5 gap-2">
                       <div className="flex items-center gap-2 min-w-0">
-                        {hasCandidateImage(candidate) && (
+                        {isCinema ? (
                           <CandidateThumbnail
                             candidate={candidate}
-                            className="w-10 h-10 sm:w-11 sm:h-11 rounded-lg border border-slate-600/80"
+                            isCinema
+                            className="w-10 h-[60px] sm:w-11 sm:h-[66px] aspect-[2/3] rounded-md border border-amber-400/50"
                           />
+                        ) : (
+                          hasCandidateImage(candidate) && (
+                            <CandidateThumbnail
+                              candidate={candidate}
+                              className="w-10 h-10 sm:w-11 sm:h-11 rounded-lg border border-slate-600/80"
+                            />
+                          )
                         )}
                         <span className="w-5 h-5 rounded-md bg-slate-700 flex items-center justify-center text-xs font-bold text-white shrink-0">
                           {candidate.symbolNumber}

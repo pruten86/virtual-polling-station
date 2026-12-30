@@ -1,4 +1,4 @@
-import { Candidate, hasCandidateImage } from '../types';
+import { Candidate, PollTheme, hasCandidateImage } from '../types';
 import {
   BETA_DISCLAIMER_TEXT,
   PollWinnerSummary,
@@ -108,6 +108,7 @@ export interface OfficialImageRenderInput {
   isClosed: boolean;
   closedAt?: number | null;
   isPermanent?: boolean;
+  theme?: PollTheme;
   issuedAt?: Date;
 }
 
@@ -282,13 +283,84 @@ export async function renderWinnerCertificateCanvas(
     ctx.font = '800 22px "Pretendard", "Noto Sans KR", sans-serif';
     ctx.fillText(statusLabel, W / 2, boxY + 51);
 
+    const isCinema = input.theme === 'cinema';
     const winners = winnerSummary.winners;
     if (winners.length === 1) {
       const w = winners[0];
       const accent = w.accentBg || '#2563eb';
       const winnerHasImage = hasCandidateImage(w);
 
-      if (winnerHasImage) {
+      if (isCinema) {
+        // 2:3 Vertical Gold-Framed Cinema Movie Poster on left + Director/Genre & Movie Title on right
+        const posterW = 108;
+        const posterH = 162;
+        const posterX = boxX + 54;
+        const posterY = boxY + 84;
+
+        ctx.save();
+        ctx.shadowColor = 'rgba(24, 20, 38, 0.32)';
+        ctx.shadowBlur = 18;
+        ctx.shadowOffsetY = 6;
+        drawRoundedRect(ctx, posterX - 4, posterY - 4, posterW + 8, posterH + 8, 13);
+        ctx.fillStyle = '#1b1929';
+        ctx.fill();
+        ctx.restore();
+
+        await drawCandidateVisualOnCanvas(
+          ctx,
+          w,
+          posterX,
+          posterY,
+          posterW,
+          posterH,
+          { radius: 10, isCinema: true }
+        );
+
+        const frameGrad = ctx.createLinearGradient(
+          posterX,
+          posterY,
+          posterX + posterW,
+          posterY + posterH
+        );
+        frameGrad.addColorStop(0, '#f59e0b');
+        frameGrad.addColorStop(0.5, '#fde68a');
+        frameGrad.addColorStop(1, '#b45309');
+        ctx.strokeStyle = frameGrad;
+        ctx.lineWidth = 5;
+        drawRoundedRect(ctx, posterX - 2, posterY - 2, posterW + 4, posterH + 4, 12);
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.8)';
+        ctx.lineWidth = 1.5;
+        drawRoundedRect(ctx, posterX + 1, posterY + 1, posterW - 2, posterH - 2, 9);
+        ctx.stroke();
+
+        const rightX = boxX + 194;
+        const rightMaxW = boxW - 234;
+
+        ctx.font = '800 21px "Pretendard", "Noto Sans KR", sans-serif';
+        const partyText = `기호 ${w.symbolNumber}번 · ${w.party || '상영 후보작'}`;
+        const partyW = Math.min(rightMaxW, Math.max(200, ctx.measureText(partyText).width + 44));
+        drawRoundedRect(ctx, rightX, boxY + 98, partyW, 40, 20);
+        ctx.fillStyle = accent;
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'center';
+        ctx.fillText(partyText, rightX + partyW / 2, boxY + 119);
+
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#1c1917';
+        ctx.font = '800 40px "Pretendard", "Noto Sans KR", sans-serif';
+        const wLines = wrapTextLines(ctx, w.title, rightMaxW, 2);
+        if (wLines.length === 1) {
+          ctx.fillText(wLines[0], rightX, boxY + 186);
+        } else {
+          ctx.font = '800 34px "Pretendard", "Noto Sans KR", sans-serif';
+          ctx.fillText(wLines[0], rightX, boxY + 170);
+          ctx.fillText(wLines[1], rightX, boxY + 212);
+        }
+        ctx.textAlign = 'center';
+      } else if (winnerHasImage) {
         // Circular gold-framed 1st-place portrait on left + Party & Title aligned on right
         const photoDiameter = 148;
         const photoCx = boxX + 132;
@@ -603,8 +675,9 @@ export async function renderFinalResultsCanvas(
   );
 
   // 1st Place Highlight Banner
+  const isCinema = input.theme === 'cinema';
   const bannerY = cursorY + 38;
-  const bannerH = 128;
+  const bannerH = isCinema ? 140 : 128;
   drawRoundedRect(ctx, 72, bannerY, W - 144, bannerH, 20);
   const bannerGrad = ctx.createLinearGradient(72, bannerY, W - 72, bannerY + bannerH);
   bannerGrad.addColorStop(0, 'rgba(16, 185, 129, 0.24)');
@@ -627,7 +700,39 @@ export async function renderFinalResultsCanvas(
     let bannerTextX = 104;
     let bannerMaxW = W - 380;
 
-    if (hasWinnerPhoto && firstWinner) {
+    if (isCinema && firstWinner) {
+      const posterW = 72;
+      const posterH = 108;
+      const posterX = 102;
+      const posterY = bannerY + (bannerH - posterH) / 2;
+
+      await drawCandidateVisualOnCanvas(
+        ctx,
+        firstWinner,
+        posterX,
+        posterY,
+        posterW,
+        posterH,
+        { radius: 8, isCinema: true }
+      );
+
+      const goldFrame = ctx.createLinearGradient(
+        posterX,
+        posterY,
+        posterX + posterW,
+        posterY + posterH
+      );
+      goldFrame.addColorStop(0, '#fde68a');
+      goldFrame.addColorStop(0.5, '#f59e0b');
+      goldFrame.addColorStop(1, '#fbbf24');
+      ctx.strokeStyle = goldFrame;
+      ctx.lineWidth = 3.5;
+      drawRoundedRect(ctx, posterX - 1.5, posterY - 1.5, posterW + 3, posterH + 3, 9);
+      ctx.stroke();
+
+      bannerTextX = 196;
+      bannerMaxW = W - 480;
+    } else if (hasWinnerPhoto && firstWinner) {
       const photoSize = 86;
       const photoCx = 142;
       const photoCy = bannerY + bannerH / 2;
@@ -668,7 +773,7 @@ export async function renderFinalResultsCanvas(
         ? '🏆 최종 제1위 당선 확정'
         : '🏆 현재 제1위 선두',
       bannerTextX,
-      bannerY + 38
+      bannerY + (isCinema ? 44 : 38)
     );
 
     const winnerDisplay = winnerSummary.winners
@@ -677,16 +782,16 @@ export async function renderFinalResultsCanvas(
     ctx.fillStyle = '#ffffff';
     ctx.font = '800 30px "Pretendard", "Noto Sans KR", sans-serif';
     const wDisplayLine = wrapTextLines(ctx, winnerDisplay, bannerMaxW, 1)[0];
-    ctx.fillText(wDisplayLine, bannerTextX, bannerY + 86);
+    ctx.fillText(wDisplayLine, bannerTextX, bannerY + (isCinema ? 92 : 86));
 
     // Right big percentage badge
     ctx.textAlign = 'right';
     ctx.fillStyle = '#fde68a';
     ctx.font = '800 38px "Pretendard", "Noto Sans KR", sans-serif';
-    ctx.fillText(`${winnerSummary.percent}%`, W - 104, bannerY + 56);
+    ctx.fillText(`${winnerSummary.percent}%`, W - 104, bannerY + (isCinema ? 62 : 56));
     ctx.fillStyle = '#e2e8f0';
     ctx.font = '700 20px "Pretendard", "Noto Sans KR", sans-serif';
-    ctx.fillText(`${winnerSummary.maxVotes}표 획득`, W - 104, bannerY + 96);
+    ctx.fillText(`${winnerSummary.maxVotes}표 획득`, W - 104, bannerY + (isCinema ? 102 : 96));
     ctx.textAlign = 'left';
   }
 

@@ -6,6 +6,8 @@ import confetti from 'canvas-confetti';
 import {
   AvatarType,
   AVATAR_STORAGE_KEY,
+  NICKNAME_STORAGE_KEY,
+  EntryStage,
   normalizeAvatarType,
   Candidate,
   StationZone,
@@ -17,8 +19,10 @@ import { sounds, playEmoteSound } from './sound';
 import {
   createProceduralAvatar,
   createNameTagSprite,
+  disposeNameTagSprite,
   CharacterController,
   EmoteId,
+  AvatarOutfitTheme,
 } from './scene/avatar';
 import { buildPollingStationEnvironment, EnvironmentResult } from './scene/environment';
 import {
@@ -38,7 +42,7 @@ import {
   ensurePresetPollsSeeded,
   ensurePollAndOptionsExist,
   fetchVoteversePolls,
-  fetchPollByIdFromDB,
+  fetchPollById,
   castVote,
   subscribePollRealtime,
   subscribeAllPollsRealtime,
@@ -64,6 +68,7 @@ import {
 } from './lib/voteverseBackend';
 
 import { AvatarSelectModal } from './components/AvatarSelectModal';
+import { PollAvatarEntryModal } from './components/PollAvatarEntryModal';
 import { SignatureModal } from './components/SignatureModal';
 import { BallotPaperModal } from './components/BallotPaperModal';
 import { ResultsModal } from './components/ResultsModal';
@@ -71,7 +76,7 @@ import { CertificateModal } from './components/CertificateModal';
 import { VirtualJoystick } from './components/VirtualJoystick';
 import { CollapsibleHUD } from './components/CollapsibleHUD';
 import { ExitModal } from './components/ExitModal';
-import { Plus, Minus, RotateCw, Crosshair } from 'lucide-react';
+import { Plus, Minus, RotateCw, Crosshair, Loader2 } from 'lucide-react';
 
 // Pre-allocated reusable vectors for zero-GC loop
 const _playerDir = new THREE.Vector3();
@@ -98,11 +103,31 @@ function isEditableInputFocused(target?: EventTarget | null): boolean {
       el?.tagName === 'TEXTAREA' ||
       el?.tagName === 'SELECT' ||
       el?.isContentEditable ||
+      el?.dataset?.posterPasteZone === 'true' ||
       active?.tagName === 'INPUT' ||
       active?.tagName === 'TEXTAREA' ||
       active?.tagName === 'SELECT' ||
-      active?.isContentEditable
+      active?.isContentEditable ||
+      active?.dataset?.posterPasteZone === 'true'
   );
+}
+
+function getInitialPollParamFromUrl(): string | null {
+  try {
+    const raw = new URLSearchParams(window.location.search).get('poll');
+    return raw && raw.trim() ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function resolvePollOutfitTheme(
+  poll?: Pick<PollStation, 'id' | 'theme'> | null
+): AvatarOutfitTheme {
+  if (!poll) return 'default';
+  if (poll.id === 'poll-winter-snacks') return 'winter';
+  if (poll.theme === 'cinema') return 'cinema';
+  return 'default';
 }
 
 function getSpawnOffsetFromId(peerId: string): { dx: number; dz: number } {
@@ -208,10 +233,48 @@ function buildOfficialChannelState(
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
 
-  // App & Election State
-  const [hasEntered, setHasEntered] = useState<boolean>(false);
-  const [isLobbyOpen, setIsLobbyOpen] = useState<boolean>(false);
-  const [nickname, setNickname] = useState<string>(() => generateRandomNickname());
+  // App Entry Stage ('resolving_link' | 'lobby' | 'in_room') + Local Avatar Spawn State
+  const [entryStage, setEntryStage] = useState<EntryStage>(() =>
+    getInitialPollParamFromUrl() ? 'resolving_link' : 'lobby'
+  );
+  const [isAvatarSpawned, setIsAvatarSpawned] = useState<boolean>(false);
+  const isAvatarSpawnedRef = useRef<boolean>(false);
+  const avatarSpawnAnimRef = useRef<{
+    active: boolean;
+    elapsed: number;
+    duration: number;
+    fromScale: number;
+  }>({
+    active: false,
+    elapsed: 0,
+    duration: 0.26,
+    fromScale: 0.2,
+  });
+  const isInRoom = entryStage === 'in_room';
+  const isActiveInRoom = isInRoom && isAvatarSpawned;
+
+  // Shared session set of unlocked private poll IDs (across Lobby code entry, creation, and direct invite links)
+  const [unlockedPrivatePollIds, setUnlockedPrivatePollIds] = useState<Set<string>>(
+    () => new Set()
+  );
+  const handleUnlockPrivatePoll = useCallback((pollId: string) => {
+    setUnlockedPrivatePollIds((prev) => {
+      if (prev.has(pollId)) return prev;
+      const next = new Set(prev);
+      next.add(pollId);
+      return next;
+    });
+  }, []);
+
+  const [nickname, setNickname] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem(NICKNAME_STORAGE_KEY);
+      if (saved && saved.trim()) return saved.trim();
+    } catch {
+      // ignore storage error
+    }
+    return generateRandomNickname();
+  });
   const [avatarType, setAvatarType] = useState<AvatarType>(() => {
     try {
       return normalizeAvatarType(localStorage.getItem(AVATAR_STORAGE_KEY));
@@ -224,9 +287,6 @@ export default function App() {
   const [allPolls, setAllPolls] = useState<PollStation[]>(() =>
     getAllPolls().filter((p) => !isRemovedOfficialPoll(p))
   );
-  const handlePollsUpdated = useCallback((updated: PollStation[]) => {
-    setAllPolls(updated.filter((p) => !isRemovedOfficialPoll(p)));
-  }, []);
 
   // Currently Selected Polling Station / Poll
   const [currentPoll, setCurrentPoll] = useState<PollStation>(() => {
@@ -253,6 +313,18 @@ export default function App() {
   useEffect(() => {
     isWinterThemeRef.current = isWinterTheme;
   }, [isWinterTheme]);
+
+  const isCinemaTheme = currentPoll.theme === 'cinema' && !isWinterTheme;
+  const isCinemaThemeRef = useRef<boolean>(isCinemaTheme);
+  useEffect(() => {
+    isCinemaThemeRef.current = isCinemaTheme;
+  }, [isCinemaTheme]);
+
+  const outfitTheme: AvatarOutfitTheme = resolvePollOutfitTheme(currentPoll);
+  const outfitThemeRef = useRef<AvatarOutfitTheme>(outfitTheme);
+  useEffect(() => {
+    outfitThemeRef.current = outfitTheme;
+  }, [outfitTheme]);
 
   // Official Channel system state ("온라인 갓바위" 방식 100명 단위 자동 증설)
   const [officialChannelState, setOfficialChannelState] = useState<{
@@ -284,12 +356,24 @@ export default function App() {
     currentPoll.isOfficial ? currentPoll.candidates : getPollTallies(currentPoll)
   );
 
+  const handlePollsUpdated = useCallback((updated: PollStation[]) => {
+    const cleaned = updated.filter((p) => !isRemovedOfficialPoll(p));
+    setAllPolls(cleaned);
+    const activeUpdated = cleaned.find((p) => p.id === currentPollRef.current.id);
+    if (activeUpdated) {
+      currentPollRef.current = activeUpdated;
+      setCurrentPoll(activeUpdated);
+      setCandidates(activeUpdated.candidates);
+    }
+  }, []);
+
   // Modal Open States
   const [isSignatureOpen, setIsSignatureOpen] = useState<boolean>(false);
   const [isBallotPaperOpen, setIsBallotPaperOpen] = useState<boolean>(false);
   const [isResultsOpen, setIsResultsOpen] = useState<boolean>(false);
   const [isCertificateOpen, setIsCertificateOpen] = useState<boolean>(false);
   const [isExitModalOpen, setIsExitModalOpen] = useState<boolean>(false);
+  const [isChangingAvatar, setIsChangingAvatar] = useState<boolean>(false);
   const [lobbyResultsPoll, setLobbyResultsPoll] = useState<{
     poll: PollStation;
     openOfficialDocs?: boolean;
@@ -319,13 +403,40 @@ export default function App() {
 
   // Mutable refs for Three.js engine and input
   const playerRef = useRef<CharacterController | null>(null);
+  const playerNameTagRef = useRef<{ sprite: THREE.Sprite; text: string } | null>(null);
   const npcRef = useRef<CharacterController | null>(null);
   const envResultRef = useRef<EnvironmentResult | null>(null);
+
+  const syncLocalPlayerNameTag = useCallback(
+    (targetAvatar: CharacterController | null, rawName: string) => {
+      if (!targetAvatar) return;
+      const cleanName = (rawName || '').trim() || '선거인';
+      const current = playerNameTagRef.current;
+      if (current && current.text === cleanName) {
+        if (current.sprite.parent !== targetAvatar.group) {
+          targetAvatar.group.add(current.sprite);
+        }
+        return;
+      }
+      if (current) {
+        if (current.sprite.parent) {
+          current.sprite.parent.remove(current.sprite);
+        }
+        disposeNameTagSprite(current.sprite);
+      }
+      const nextSprite = createNameTagSprite(cleanName);
+      targetAvatar.group.add(nextSprite);
+      playerNameTagRef.current = { sprite: nextSprite, text: cleanName };
+    },
+    []
+  );
   const keysPressed = useRef<{ [key: string]: boolean }>({});
   const joystickVector = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const isMovingRef = useRef<boolean>(false);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const hemiLightRef = useRef<THREE.HemisphereLight | null>(null);
+  const dirLightRef = useRef<THREE.DirectionalLight | null>(null);
   const ballotDropMeshRef = useRef<THREE.Mesh | null>(null);
   const isDroppingBallotRef = useRef<boolean>(false);
   const ballotDropProgressRef = useRef<number>(0);
@@ -365,12 +476,12 @@ export default function App() {
   // Floating 3D-to-2D projected avatar anchor chip ref (shown when panned away; guarded against behind-camera z > 1)
   const pannedAvatarBadgeRef = useRef<HTMLButtonElement | null>(null);
 
-  // Track whether 3D world keyboard/camera controls are currently allowed (blocked during modals or text input)
+  // Track whether 3D world keyboard/camera controls are currently allowed (strictly only after avatar is spawned with no open modals)
   const canControl3DRef = useRef<boolean>(false);
   useEffect(() => {
     const allowed =
-      hasEntered &&
-      !isLobbyOpen &&
+      isActiveInRoom &&
+      !isChangingAvatar &&
       !isSignatureOpen &&
       !isBallotPaperOpen &&
       !isResultsOpen &&
@@ -382,8 +493,8 @@ export default function App() {
       keysPressed.current = {};
     }
   }, [
-    hasEntered,
-    isLobbyOpen,
+    isActiveInRoom,
+    isChangingAvatar,
     isSignatureOpen,
     isBallotPaperOpen,
     isResultsOpen,
@@ -442,6 +553,7 @@ export default function App() {
         isMoving: boolean;
         lastSeen: number;
         lastEmoteSeq?: number;
+        popAnimElapsed?: number;
       }
     >
   >(new Map());
@@ -476,50 +588,114 @@ export default function App() {
     }
   }, [currentStep]);
 
-  // 2. 컴포넌트 마운트 시 ensureAnonymousAuth() 호출 및 공식 투표소 3개 DB 자동 시드/조회
+  // Keep browser URL query (?poll=ID) synchronized with entryStage
+  useEffect(() => {
+    if (entryStage === 'resolving_link') return;
+    try {
+      const url = new URL(window.location.origin + window.location.pathname);
+      if (entryStage === 'lobby') {
+        url.searchParams.delete('poll');
+      } else if (currentPoll?.id) {
+        url.searchParams.set('poll', currentPoll.id);
+      }
+      window.history.replaceState({}, '', url.toString());
+    } catch {
+      // ignore URL replace error
+    }
+  }, [entryStage, currentPoll.id]);
+
+  // Initial mount: pre-warm anonymous auth, resolve ?poll=ID direct invite link if present, and seed/load poll list
   useEffect(() => {
     let isMounted = true;
+    const initialPollQuery = getInitialPollParamFromUrl();
+
     ensureAnonymousAuth().then((uid) => {
       if (isMounted && uid) {
         setAuthUserId(uid);
       }
     });
 
+    if (initialPollQuery) {
+      // a) ?poll=ID invite link: resolve single poll (public, official, OR private) and go straight to 'avatar_entry'
+      fetchPollById(initialPollQuery).then((resolvedPoll) => {
+        if (!isMounted) return;
+        if (resolvedPoll) {
+          const nextOutfitTheme = resolvePollOutfitTheme(resolvedPoll);
+          currentPollRef.current = resolvedPoll;
+          isWinterThemeRef.current = nextOutfitTheme === 'winter';
+          isCinemaThemeRef.current = nextOutfitTheme === 'cinema';
+          outfitThemeRef.current = nextOutfitTheme;
+          setCurrentPoll(resolvedPoll);
+          setCandidates(resolvedPoll.candidates);
+          if (resolvedPoll.isOfficial) {
+            setOfficialChannelState(
+              buildOfficialChannelState(resolvedPoll.candidates, onlineCountRef.current)
+            );
+          } else {
+            setOfficialChannelState({
+              activeChannelIndex: 1,
+              channelVotes: 0,
+              totalCumulativeVotes: 0,
+              allChannels: [],
+            });
+          }
+          setAllPolls((prev) => [
+            resolvedPoll,
+            ...prev.filter((p) => p.id !== resolvedPoll.id && !isRemovedOfficialPoll(p)),
+          ]);
+          isAvatarSpawnedRef.current = false;
+          setIsAvatarSpawned(false);
+          if (playerRef.current) {
+            playerRef.current.setOutfitTheme(nextOutfitTheme);
+            playerRef.current.group.visible = false;
+          }
+          npcRef.current?.setOutfitTheme(nextOutfitTheme);
+          setEntryStage('in_room');
+        } else {
+          // Deleted or non-existent poll ID -> clean URL, notify user, and transition to 'lobby'
+          try {
+            const cleanUrl = new URL(window.location.origin + window.location.pathname);
+            cleanUrl.searchParams.delete('poll');
+            window.history.replaceState({}, '', cleanUrl.toString());
+          } catch {
+            // ignore
+          }
+          showToastRef.current('존재하지 않거나 마감 삭제된 투표소입니다. 전체 로비로 이동합니다.');
+          setEntryStage('lobby');
+        }
+      });
+    }
+
+    // Background hydrate full public/official poll catalog for Lobby
     ensurePresetPollsSeeded()
       .then(() => fetchVoteversePolls())
-      .then(async (fetched) => {
-        if (!isMounted || !fetched) return;
-
-        let pollQuery: string | null = null;
-        try {
-          pollQuery = new URLSearchParams(window.location.search).get('poll');
-        } catch {
-          pollQuery = null;
-        }
-
-        let mergedList = fetched;
-        const targetId = pollQuery || currentPollRef.current.id;
-        let matched = fetched.find((p) => p.id === targetId);
-
-        // Cross-device shared link fallback (especially for private polls excluded from public fetch)
-        if (!matched && pollQuery) {
-          const singleFromDb = await fetchPollByIdFromDB(pollQuery);
-          if (singleFromDb && isMounted) {
-            matched = singleFromDb;
-            mergedList = [singleFromDb, ...fetched.filter((p) => p.id !== singleFromDb.id)];
+      .then((fetched) => {
+        if (!isMounted || !fetched || fetched.length === 0) return;
+        const cleaned = fetched.filter((p) => !isRemovedOfficialPoll(p));
+        setAllPolls((prev) => {
+          // Preserve any resolved private poll in memory so switching back or viewing works seamlessly
+          const currentActive = currentPollRef.current;
+          if (
+            currentActive &&
+            currentActive.category === 'private' &&
+            !cleaned.some((p) => p.id === currentActive.id)
+          ) {
+            return [currentActive, ...cleaned];
           }
-        }
+          return cleaned;
+        });
 
-        if (!isMounted) return;
-        if (mergedList.length > 0) {
-          setAllPolls(mergedList);
-        }
-
-        if (matched) {
-          setCurrentPoll(matched);
-          setCandidates(matched.candidates);
-          if (matched.isOfficial) {
-            setOfficialChannelState(buildOfficialChannelState(matched.candidates, onlineCountRef.current));
+        if (!initialPollQuery) {
+          const matched = cleaned.find((p) => p.id === currentPollRef.current.id) || cleaned[0];
+          if (matched) {
+            currentPollRef.current = matched;
+            setCurrentPoll(matched);
+            setCandidates(matched.candidates);
+            if (matched.isOfficial) {
+              setOfficialChannelState(
+                buildOfficialChannelState(matched.candidates, onlineCountRef.current)
+              );
+            }
           }
         }
       });
@@ -651,9 +827,9 @@ export default function App() {
     }
   }, []);
 
-  // 4. ResultsModal(개표 전광판)이 켜져 있거나 투표소 진입 시 DB 조회 및 subscribePollRealtime을 등록해 실시간으로 후보자 득표수(candidates.votes)가 갱신되게 처리
+  // 4. ResultsModal(개표 전광판), 아바타 입장 대기, 또는 3D 투표소 진입 시 DB 조회 및 실시간 득표수 갱신
   useEffect(() => {
-    if (!hasEntered && !isResultsOpen) return;
+    if (!isInRoom && entryStage !== 'avatar_entry' && !isResultsOpen) return;
 
     const activePoll = currentPollRef.current;
     const presetSource = PRESET_POLLS.find((p) => p.id === activePoll.id);
@@ -680,6 +856,16 @@ export default function App() {
           }
           return next;
         });
+        setCurrentPoll((prev) =>
+          prev.id === activePoll.id
+            ? {
+                ...prev,
+                candidates: prev.candidates.map((c) =>
+                  c.id === optionId ? { ...c, votes } : c
+                ),
+              }
+            : prev
+        );
       }
       setAllPolls((prevPolls) =>
         prevPolls.map((p) =>
@@ -698,11 +884,11 @@ export default function App() {
     return () => {
       unsubscribe();
     };
-  }, [currentPoll.id, hasEntered, isResultsOpen, syncTalliesFromDB]);
+  }, [currentPoll.id, isInRoom, entryStage, isResultsOpen, syncTalliesFromDB]);
 
-  // Guestbook DB load & Supabase Realtime INSERT subscription
+  // Guestbook DB load & Realtime INSERT subscription
   useEffect(() => {
-    if (!hasEntered && !isResultsOpen) return;
+    if (!isInRoom && !isResultsOpen) return;
 
     let isMounted = true;
     setIsGuestbookLoading(true);
@@ -731,7 +917,7 @@ export default function App() {
       isMounted = false;
       unsubscribeGuestbook();
     };
-  }, [currentPoll.id, hasEntered, isResultsOpen]);
+  }, [currentPoll.id, isInRoom, isResultsOpen]);
 
   const handlePostGuestbook = useCallback(
     async (message: string): Promise<{ success: boolean; error?: string }> => {
@@ -750,9 +936,35 @@ export default function App() {
   const isPollClosedForBoard =
     !isPollPermanent(currentPoll) && Boolean(currentPoll.expiresAt && currentPoll.expiresAt <= nowTs);
 
-  // Sync billboard & banner with latest candidate tallies, poll title, closed state, and resultVisibility
+  // Sync billboard, banner, poster wall, and 3D spatial theme/lighting ('classic' vs 'cinema')
   useEffect(() => {
+    if (sceneRef.current) {
+      sceneRef.current.background = new THREE.Color(isCinemaTheme ? '#161824' : 0xe6ddd0);
+    }
+    if (hemiLightRef.current) {
+      if (isCinemaTheme) {
+        hemiLightRef.current.color.set('#FFEEDB');
+        hemiLightRef.current.groundColor.set('#3A2E39');
+        hemiLightRef.current.intensity = 0.78;
+      } else {
+        hemiLightRef.current.color.setHex(0xfff7eb);
+        hemiLightRef.current.groundColor.setHex(0xe8d5c0);
+        hemiLightRef.current.intensity = 0.85;
+      }
+    }
+    if (dirLightRef.current) {
+      if (isCinemaTheme) {
+        dirLightRef.current.color.set('#FFF0D6');
+        dirLightRef.current.intensity = 1.0;
+      } else {
+        dirLightRef.current.color.setHex(0xfff1dc);
+        dirLightRef.current.intensity = 0.95;
+      }
+    }
+
     if (envResultRef.current) {
+      envResultRef.current.setCinemaTheme(isCinemaTheme);
+
       const total = candidates.reduce((s, c) => s + c.votes, 0);
       const results = candidates.map((c) => ({
         id: c.id,
@@ -782,12 +994,12 @@ export default function App() {
       envResultRef.current.updateElectionPosterWall(currentPoll.title, candidates);
       envResultRef.current.setWinterTheme(isWinterTheme);
     }
-    playerRef.current?.setWinterTheme(isWinterTheme);
-    npcRef.current?.setWinterTheme(isWinterTheme);
+    playerRef.current?.setOutfitTheme(outfitTheme);
+    npcRef.current?.setOutfitTheme(outfitTheme);
     for (const entry of remoteAvatarsRef.current.values()) {
-      entry.controller.setWinterTheme(isWinterTheme);
+      entry.controller.setOutfitTheme(outfitTheme);
     }
-  }, [candidates, currentPoll, isPollClosedForBoard, isWinterTheme]);
+  }, [candidates, currentPoll, isPollClosedForBoard, isWinterTheme, isCinemaTheme, outfitTheme]);
 
   // Show quick toast notification
   const showToast = useCallback((msg: string) => {
@@ -802,10 +1014,10 @@ export default function App() {
     showToastRef.current = showToast;
   }, [showToast]);
 
-  // 1. Supabase Realtime Presence & Broadcast Multiplayer Room Connection
-  // Strictly depends only on [currentPoll?.id, hasEntered, isLobbyOpen] so tally/poll object updates never disconnect WebSocket
+  // 1. Realtime Presence & Broadcast Multiplayer Room Connection
+  // Strictly connects ONLY the moment the user clicks an avatar and spawns (isActiveInRoom === true)
   useEffect(() => {
-    if (!hasEntered || isLobbyOpen || !currentPoll?.id) return;
+    if (!isActiveInRoom || !currentPoll?.id) return;
 
     const currentMap = remoteAvatarsRef.current;
 
@@ -843,7 +1055,7 @@ export default function App() {
         const controller = createProceduralAvatar(
           normalizedPeerAvatar,
           peer.userId,
-          isWinterThemeRef.current
+          outfitThemeRef.current
         );
         controller.group.position.set(parsedX, 0, parsedZ);
         controller.lookAtAngle(safeRotY);
@@ -883,14 +1095,16 @@ export default function App() {
           if (sceneRef.current) {
             sceneRef.current.remove(existing.controller.group);
           }
+          existing.controller.dispose();
 
           const nextController = createProceduralAvatar(
             normalizedPeerAvatar,
             peer.userId,
-            isWinterThemeRef.current
+            outfitThemeRef.current
           );
           nextController.group.position.copy(prevPos);
           nextController.lookAtAngle(prevRotY);
+          nextController.group.scale.setScalar(0.3);
           nextController.group.add(existing.nameTag);
 
           if (sceneRef.current) {
@@ -898,9 +1112,11 @@ export default function App() {
           }
           existing.controller = nextController;
           existing.avatarType = normalizedPeerAvatar;
+          existing.popAnimElapsed = 0;
         }
         if (peer.nickname && peer.nickname !== existing.nickname) {
           existing.controller.group.remove(existing.nameTag);
+          disposeNameTagSprite(existing.nameTag);
           const nextTag = createNameTagSprite(peer.nickname);
           existing.controller.group.add(nextTag);
           existing.nameTag = nextTag;
@@ -932,9 +1148,12 @@ export default function App() {
     const removeRemoteAvatar = (userId: string) => {
       const entry = currentMap.get(userId);
       if (entry) {
+        entry.controller.group.remove(entry.nameTag);
+        disposeNameTagSprite(entry.nameTag);
         if (sceneRef.current) {
           sceneRef.current.remove(entry.controller.group);
         }
+        entry.controller.dispose();
         currentMap.delete(userId);
       }
       remoteEmoteSoundTimeRef.current.delete(userId);
@@ -1024,9 +1243,12 @@ export default function App() {
       let removedAny = false;
       for (const [id, entry] of currentMap.entries()) {
         if (now - entry.lastSeen > 12000) {
+          entry.controller.group.remove(entry.nameTag);
+          disposeNameTagSprite(entry.nameTag);
           if (sceneRef.current) {
             sceneRef.current.remove(entry.controller.group);
           }
+          entry.controller.dispose();
           currentMap.delete(id);
           removedAny = true;
         }
@@ -1043,10 +1265,13 @@ export default function App() {
       roomHandleRef.current = null;
 
       // Clean up remote avatars on leaving/switching room
-      if (sceneRef.current) {
-        for (const item of currentMap.values()) {
+      for (const item of currentMap.values()) {
+        item.controller.group.remove(item.nameTag);
+        disposeNameTagSprite(item.nameTag);
+        if (sceneRef.current) {
           sceneRef.current.remove(item.controller.group);
         }
+        item.controller.dispose();
       }
       currentMap.clear();
       remoteEmoteSoundTimeRef.current.clear();
@@ -1054,12 +1279,11 @@ export default function App() {
       setOnlineCount(1);
       setIsRealtimeConnected(false);
     };
-  }, [currentPoll?.id, hasEntered, isLobbyOpen, multiplayerPeerId]);
+  }, [currentPoll?.id, isActiveInRoom, multiplayerPeerId]);
 
-  // Track active station membership in global Lobby Presence index while inside a polling station
-  // Also sync global poll concurrency across partitioned official sub-channels (_ch1, _ch2...)
+  // Track active station membership in global Lobby Presence index strictly ONLY after avatar is spawned
   useEffect(() => {
-    if (!hasEntered || isLobbyOpen || !currentPoll?.id) return;
+    if (!isActiveInRoom || !currentPoll?.id) return;
     const stopTracking = joinLobbyIndexTracker(multiplayerPeerId, currentPoll.id);
     const unsubscribeCounts = subscribeLobbyPresenceCounts((counts) => {
       const globalCount = counts[currentPoll.id] || 0;
@@ -1072,7 +1296,7 @@ export default function App() {
       unsubscribeCounts();
       stopTracking();
     };
-  }, [hasEntered, isLobbyOpen, currentPoll?.id, multiplayerPeerId]);
+  }, [isActiveInRoom, currentPoll?.id, multiplayerPeerId]);
 
   // Keep official 100-user auto-expanding channel state synced with both totalVotes and onlineCount
   useEffect(() => {
@@ -1263,7 +1487,7 @@ export default function App() {
 
   // Handle Station Interaction
   const handleInteract = useCallback(() => {
-    if (!hasEntered || isLobbyOpen) return;
+    if (!isActiveInRoom) return;
 
     if (activeZoneNear === 'exit') {
       sounds.playClick();
@@ -1329,13 +1553,19 @@ export default function App() {
       sounds.playClick();
       setIsResultsOpen(true);
     }
-  }, [hasEntered, isLobbyOpen, activeZoneNear, isCurrentPollClosed, hasBallot, hasStamped, hasVoted, isCapacityReached, maxCapacity, showToast, handleCastBallot]);
+  }, [isActiveInRoom, activeZoneNear, isCurrentPollClosed, hasBallot, hasStamped, hasVoted, isCapacityReached, maxCapacity, showToast, handleCastBallot]);
 
   // Keyboard input listeners (Movement + Camera Q/E, +/-, R shortcuts; strictly blocked when typing or in modals)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // 1. If currently typing inside any input, textarea, select, or contenteditable, or modal is active, do NOT intercept
-      if (isEditableInputFocused(e.target) || !canControl3DRef.current) {
+      // 1. If currently typing inside any input, textarea, select, contenteditable, poster paste zone, modifier combo (Ctrl+V/Cmd+V), or modal is active, do NOT intercept
+      if (
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        isEditableInputFocused(e.target) ||
+        !canControl3DRef.current
+      ) {
         return;
       }
 
@@ -1404,9 +1634,9 @@ export default function App() {
     renderer.toneMappingExposure = 1.02;
     container.appendChild(renderer.domElement);
 
-    // 2. Scene Setup (Warm sunlit clay diorama backdrop)
+    // 2. Scene Setup (Warm sunlit clay diorama backdrop or boutique cinema night backdrop)
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0xe6ddd0);
+    scene.background = new THREE.Color(isCinemaThemeRef.current ? '#161824' : 0xe6ddd0);
     sceneRef.current = scene;
 
     // Room Environment at gentle intensity so matte clay keeps rich pastel saturation
@@ -1428,12 +1658,20 @@ export default function App() {
     camera.lookAt(-6.0, 0.8, -0.5);
     cameraRef.current = camera;
 
-    // 4. Warm Afternoon Sunlight Lighting Rig (Cozy clay diorama feel, zero whiteout)
-    const hemiLight = new THREE.HemisphereLight(0xfff7eb, 0xe8d5c0, 0.85);
+    // 4. Calibrated Lighting Rig (Cozy warm daylight for 'classic' or boutique theater spotlighting for 'cinema', zero dark blackout / zero whiteout)
+    const hemiLight = new THREE.HemisphereLight(
+      isCinemaThemeRef.current ? 0xffeedb : 0xfff7eb,
+      isCinemaThemeRef.current ? 0x3a2e39 : 0xe8d5c0,
+      isCinemaThemeRef.current ? 0.78 : 0.85
+    );
     hemiLight.position.set(0, 20, 0);
     scene.add(hemiLight);
+    hemiLightRef.current = hemiLight;
 
-    const dirLight = new THREE.DirectionalLight(0xfff1dc, 0.95);
+    const dirLight = new THREE.DirectionalLight(
+      isCinemaThemeRef.current ? 0xfff0d6 : 0xfff1dc,
+      isCinemaThemeRef.current ? 1.0 : 0.95
+    );
     dirLight.position.set(11, 15, 11);
     dirLight.castShadow = !isSoftwareGl;
     dirLight.shadow.mapSize.width = isSoftwareGl ? 1024 : 2048;
@@ -1448,22 +1686,26 @@ export default function App() {
     dirLight.shadow.normalBias = 0.02;
     dirLight.shadow.radius = 3.5;
     scene.add(dirLight);
+    dirLightRef.current = dirLight;
 
     // 5. Build Polling Station Architecture
     const envResult = buildPollingStationEnvironment();
+    envResult.setCinemaTheme(isCinemaThemeRef.current);
     envResult.setWinterTheme(isWinterThemeRef.current);
     scene.add(envResult.sceneGroup);
     envResultRef.current = envResult;
 
-    // 6. Spawn Procedural Player Avatar at Entrance (with unique ±0.7m offset)
-    const playerAvatar = createProceduralAvatar(avatarType, undefined, isWinterThemeRef.current);
+    // 6. Spawn Procedural Player Avatar at Entrance (hidden until user clicks an avatar in the floating popup)
+    const playerAvatar = createProceduralAvatar(avatarType, undefined, outfitThemeRef.current);
     playerAvatar.group.position.set(spawnPos.x, 0, spawnPos.z);
     playerAvatar.lookAtAngle(Math.PI); // Facing towards verification desk (-Z)
+    playerAvatar.group.visible = isAvatarSpawnedRef.current;
+    syncLocalPlayerNameTag(playerAvatar, nicknameRef.current);
     scene.add(playerAvatar.group);
     playerRef.current = playerAvatar;
 
     // 7. Spawn Verification Desk NPC Officer (Directly behind the desk at X=-6.5, Z=-5.2, facing +Z)
-    const npcAvatar = createProceduralAvatar('npc', undefined, isWinterThemeRef.current);
+    const npcAvatar = createProceduralAvatar('npc', undefined, outfitThemeRef.current);
     npcAvatar.group.position.set(-6.5, 0, -5.2);
     npcAvatar.lookAtAngle(0);
     scene.add(npcAvatar.group);
@@ -2014,43 +2256,77 @@ export default function App() {
           }
         }
 
-        // 100% Exact Proximity Detection referencing environment.ts stationLocations
-        const pos = player.group.position;
-        const locations = envResultRef.current?.stationLocations || [
-          { zone: 'desk', position: new THREE.Vector3(-6.5, 0, -3.2) },
-          { zone: 'booth', position: new THREE.Vector3(0.0, 0, -3.6) },
-          { zone: 'box', position: new THREE.Vector3(5.5, 0, -3.3) },
-          { zone: 'billboard', position: new THREE.Vector3(6.2, 0, 1.8) },
-          { zone: 'exit', position: new THREE.Vector3(8.5, 0, 4.3) },
-        ];
-
-        let nearestZone: StationZone | null = null;
-        let minDistance = 1.9; // 1.9m interaction radius
-
-        for (const loc of locations) {
-          const d = Math.hypot(pos.x - loc.position.x, pos.z - loc.position.z);
-          if (d < minDistance) {
-            minDistance = d;
-            nearestZone = loc.zone;
+        // Enforce visibility & smooth bouncy pop-in scale animation (0.2 -> 1.0 on spawn, 0.3 -> 1.0 over 0.25s on live change)
+        player.group.visible = isAvatarSpawnedRef.current;
+        if (avatarSpawnAnimRef.current.active && isAvatarSpawnedRef.current) {
+          avatarSpawnAnimRef.current.elapsed += delta;
+          const duration = avatarSpawnAnimRef.current.duration || 0.25;
+          const fromScale = avatarSpawnAnimRef.current.fromScale ?? 0.3;
+          const t = Math.min(1, avatarSpawnAnimRef.current.elapsed / duration);
+          // Clay easeOutBack pop curve (fromScale -> gentle ~1.06 bounce -> 1.0)
+          const c1 = 1.65;
+          const c3 = c1 + 1;
+          const eased = 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+          const s = fromScale + (1 - fromScale) * eased;
+          player.group.scale.setScalar(Math.max(fromScale, s));
+          if (t >= 1) {
+            player.group.scale.setScalar(1);
+            avatarSpawnAnimRef.current.active = false;
           }
         }
-        setActiveZoneNear(nearestZone);
 
-        // Trigger Exit Modal when touching the Exit glass door (X = 8.5, Z = 5.5)
-        const distToExitDoor = Math.hypot(pos.x - 8.5, pos.z - 5.5);
-        if (distToExitDoor < 1.15 && !hasTouchedExitRef.current && !isExitModalOpenRef.current) {
-          hasTouchedExitRef.current = true;
-          sounds.playClick();
-          setIsExitModalOpen(true);
-        } else if (distToExitDoor > 1.6) {
-          hasTouchedExitRef.current = false;
+        // 100% Exact Proximity Detection referencing environment.ts stationLocations (only after avatar is spawned)
+        if (isAvatarSpawnedRef.current) {
+          const pos = player.group.position;
+          const locations = envResultRef.current?.stationLocations || [
+            { zone: 'desk', position: new THREE.Vector3(-6.5, 0, -3.2) },
+            { zone: 'booth', position: new THREE.Vector3(0.0, 0, -3.6) },
+            { zone: 'box', position: new THREE.Vector3(5.5, 0, -3.3) },
+            { zone: 'billboard', position: new THREE.Vector3(6.2, 0, 1.8) },
+            { zone: 'exit', position: new THREE.Vector3(8.5, 0, 4.3) },
+          ];
+
+          let nearestZone: StationZone | null = null;
+          let minDistance = 1.9; // 1.9m interaction radius
+
+          for (const loc of locations) {
+            const d = Math.hypot(pos.x - loc.position.x, pos.z - loc.position.z);
+            if (d < minDistance) {
+              minDistance = d;
+              nearestZone = loc.zone;
+            }
+          }
+          setActiveZoneNear(nearestZone);
+
+          // Trigger Exit Modal when touching the Exit glass door (X = 8.5, Z = 5.5)
+          const distToExitDoor = Math.hypot(pos.x - 8.5, pos.z - 5.5);
+          if (distToExitDoor < 1.15 && !hasTouchedExitRef.current && !isExitModalOpenRef.current) {
+            hasTouchedExitRef.current = true;
+            sounds.playClick();
+            setIsExitModalOpen(true);
+          } else if (distToExitDoor > 1.6) {
+            hasTouchedExitRef.current = false;
+          }
         }
       }
 
-      // Update Remote Players' 3D Avatars (Smooth lerp(0.22) interpolation + walk animation with NaN guard)
+      // Update Remote Players' 3D Avatars (Smooth lerp(0.22) interpolation + walk animation + live swap pop)
       for (const entry of remoteAvatarsRef.current.values()) {
         if (!Number.isFinite(entry.targetX) || !Number.isFinite(entry.targetZ)) {
           continue;
+        }
+
+        if (entry.popAnimElapsed !== undefined) {
+          entry.popAnimElapsed += delta;
+          const rt = Math.min(1, entry.popAnimElapsed / 0.25);
+          const rc1 = 1.65;
+          const rc3 = rc1 + 1;
+          const reased = 1 + rc3 * Math.pow(rt - 1, 3) + rc1 * Math.pow(rt - 1, 2);
+          entry.controller.group.scale.setScalar(Math.max(0.3, 0.3 + 0.7 * reased));
+          if (rt >= 1) {
+            entry.controller.group.scale.setScalar(1);
+            entry.popAnimElapsed = undefined;
+          }
         }
 
         const dist = Math.hypot(
@@ -2129,17 +2405,31 @@ export default function App() {
       domEl.removeEventListener('touchcancel', handleTouchEndOrCancel);
       scene.remove(hemiLight, dirLight);
       envTexture.dispose();
+      if (playerNameTagRef.current) {
+        if (playerNameTagRef.current.sprite.parent) {
+          playerNameTagRef.current.sprite.parent.remove(playerNameTagRef.current.sprite);
+        }
+        disposeNameTagSprite(playerNameTagRef.current.sprite);
+        playerNameTagRef.current = null;
+      }
+      playerRef.current?.dispose();
+      npcRef.current?.dispose();
+      for (const item of remoteAvatarsRef.current.values()) {
+        item.controller.group.remove(item.nameTag);
+        disposeNameTagSprite(item.nameTag);
+        if (sceneRef.current) {
+          sceneRef.current.remove(item.controller.group);
+        }
+        item.controller.dispose();
+      }
+      remoteAvatarsRef.current.clear();
       renderer.dispose();
       if (container.contains(renderer.domElement)) {
         container.removeChild(renderer.domElement);
       }
-      if (sceneRef.current) {
-        for (const item of remoteAvatarsRef.current.values()) {
-          sceneRef.current.remove(item.controller.group);
-        }
-      }
-      remoteAvatarsRef.current.clear();
       sceneRef.current = null;
+      hemiLightRef.current = null;
+      dirLightRef.current = null;
       playerRef.current = null;
       npcRef.current = null;
       envResultRef.current = null;
@@ -2149,37 +2439,207 @@ export default function App() {
   // Update Avatar Model when avatarType changes without tearing down the scene/lights
   useEffect(() => {
     if (sceneRef.current && playerRef.current) {
+      if (playerRef.current.type === avatarType) {
+        syncLocalPlayerNameTag(playerRef.current, nicknameRef.current);
+        return;
+      }
       const oldPos = playerRef.current.group.position.clone();
       const oldRot = playerRef.current.group.rotation.y;
+      if (playerNameTagRef.current?.sprite.parent === playerRef.current.group) {
+        playerRef.current.group.remove(playerNameTagRef.current.sprite);
+      }
       sceneRef.current.remove(playerRef.current.group);
+      playerRef.current.dispose();
 
-      const newAvatar = createProceduralAvatar(avatarType, undefined, isWinterThemeRef.current);
+      const newAvatar = createProceduralAvatar(avatarType, undefined, outfitThemeRef.current);
       newAvatar.group.position.copy(oldPos);
       newAvatar.lookAtAngle(oldRot);
+      newAvatar.group.visible = isAvatarSpawnedRef.current;
+      if (avatarSpawnAnimRef.current.active && isAvatarSpawnedRef.current) {
+        newAvatar.group.scale.setScalar(avatarSpawnAnimRef.current.fromScale ?? 0.2);
+      }
+      syncLocalPlayerNameTag(newAvatar, nicknameRef.current);
       sceneRef.current.add(newAvatar.group);
       playerRef.current = newAvatar;
     }
-  }, [avatarType]);
+  }, [avatarType, syncLocalPlayerNameTag]);
 
-  // Handle Entrance or Polling Station Switch from Avatar/Lobby Modal
-  const handleEnterWorld = (selectedNickname: string, selectedAvatar: AvatarType, selectedPoll: PollStation) => {
+  // Normalize official preset poll metadata while retaining live candidate vote counts
+  const normalizeTargetPoll = useCallback((selectedPoll: PollStation): PollStation => {
+    const presetMatch = PRESET_POLLS.find((p) => p.id === selectedPoll.id);
+    if (!presetMatch) return selectedPoll;
+    return {
+      ...presetMatch,
+      isPermanent: isPollPermanent(presetMatch),
+      expiresAt: isPollPermanent(presetMatch)
+        ? undefined
+        : presetMatch.expiresAt ?? selectedPoll.expiresAt,
+      candidates: presetMatch.candidates.map((pc) => {
+        const match = (selectedPoll.candidates || []).find(
+          (c) =>
+            c.id === pc.id ||
+            (c.symbolNumber === pc.symbolNumber && c.title === pc.title)
+        );
+        return match ? { ...pc, votes: match.votes } : pc;
+      }),
+    };
+  }, []);
+
+  // Unified Invite Link Copy (Lobby Cards, Avatar Entry Screen, and 3D Top HUD)
+  const handleCopyPollInviteLink = useCallback(
+    (targetPoll: PollStation) => {
+      try {
+        const basePath = window.location.pathname || '/';
+        const url = new URL(window.location.origin + basePath);
+        url.searchParams.set('poll', targetPoll.id);
+        const linkText = url.toString();
+
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(linkText).catch(() => {
+            const ta = document.createElement('textarea');
+            ta.value = linkText;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            document.body.removeChild(ta);
+          });
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = linkText;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+        }
+      } catch {
+        // ignore clipboard failure
+      }
+
+      const isPrivate =
+        targetPoll.category === 'private' || Boolean(targetPoll.accessCode?.trim());
+      if (isPrivate) {
+        showToast('비공개 투표소입니다. 초대 링크와 함께 입장 코드 4자리도 전달해 주세요.');
+      } else {
+        showToast('초대 링크가 복사되었습니다! 링크를 열면 이 투표소로 바로 연결됩니다.');
+      }
+    },
+    [showToast]
+  );
+
+  // Return cleanly to the full Polling Station Lobby ('lobby') and despawn local avatar
+  const handleReturnToLobby = useCallback(() => {
+    setIsSignatureOpen(false);
+    setIsBallotPaperOpen(false);
+    setIsResultsOpen(false);
+    setIsCertificateOpen(false);
+    setIsExitModalOpen(false);
+    setIsChangingAvatar(false);
+    setLobbyResultsPoll(null);
+    setActiveZoneNear(null);
+    isAvatarSpawnedRef.current = false;
+    avatarSpawnAnimRef.current = { active: false, elapsed: 0, duration: 0.26, fromScale: 0.2 };
+    setIsAvatarSpawned(false);
+    if (playerRef.current) {
+      playerRef.current.group.visible = false;
+      playerRef.current.group.scale.setScalar(1);
+    }
+    if (pannedAvatarBadgeRef.current) {
+      pannedAvatarBadgeRef.current.style.display = 'none';
+    }
+    setEntryStage('lobby');
+  }, []);
+
+  // Select a poll from Lobby ('lobby') -> immediately enter the 3D Polling Station with unspawned avatar & simple floating popup
+  const handleSelectPollForEntry = useCallback(
+    (selectedPoll: PollStation) => {
+      const normalizedPoll = normalizeTargetPoll(selectedPoll);
+      const nextOutfitTheme = resolvePollOutfitTheme(normalizedPoll);
+      const isNewPoll = normalizedPoll.id !== currentPollRef.current.id;
+      currentPollRef.current = normalizedPoll;
+      isWinterThemeRef.current = nextOutfitTheme === 'winter';
+      isCinemaThemeRef.current = nextOutfitTheme === 'cinema';
+      outfitThemeRef.current = nextOutfitTheme;
+      setIsChangingAvatar(false);
+      setCurrentPoll(normalizedPoll);
+      setCandidates(normalizedPoll.candidates);
+
+      if (normalizedPoll.isOfficial) {
+        setOfficialChannelState(
+          buildOfficialChannelState(normalizedPoll.candidates, onlineCountRef.current)
+        );
+      } else {
+        setOfficialChannelState({
+          activeChannelIndex: 1,
+          channelVotes: 0,
+          totalCumulativeVotes: 0,
+          allChannels: [],
+        });
+      }
+
+      ensurePollAndOptionsExist(normalizedPoll).then(() => {
+        syncTalliesFromDB(normalizedPoll, normalizedPoll.candidates);
+      });
+
+      if (isNewPoll) {
+        isCastingRef.current = false;
+        setCurrentStep(1);
+        setHasBallot(false);
+        setHasStamped(false);
+        setHasVoted(false);
+        setUserVoteId(null);
+      }
+
+      // Position camera cleanly onto the 3D polling station interior while keeping local avatar hidden until clicked
+      isAvatarSpawnedRef.current = false;
+      avatarSpawnAnimRef.current = { active: false, elapsed: 0, duration: 0.26, fromScale: 0.2 };
+      setIsAvatarSpawned(false);
+      if (playerRef.current) {
+        playerRef.current.setOutfitTheme(nextOutfitTheme);
+        playerRef.current.group.visible = false;
+        playerRef.current.group.position.set(spawnPos.x, 0, spawnPos.z);
+        playerRef.current.lookAtAngle(Math.PI);
+        lastBroadcastPosRef.current = { x: spawnPos.x, z: spawnPos.z, rotY: Math.PI };
+      }
+      npcRef.current?.setOutfitTheme(nextOutfitTheme);
+      cameraStateRef.current.targetPanOffset.set(0, 0, 0);
+      handleCameraReset();
+
+      setLobbyResultsPoll(null);
+      setEntryStage('in_room');
+    },
+    [normalizeTargetPoll, syncTalliesFromDB, handleCameraReset, spawnPos.x, spawnPos.z]
+  );
+
+  // One-click Avatar Selection -> immediately pop-spawn local 3D character (scale 0.2 -> 1.0), activate HUD, and connect multiplayer!
+  const handleSpawnAvatarInRoom = (
+    selectedNickname: string,
+    selectedAvatar: AvatarType,
+    selectedPoll: PollStation
+  ) => {
     const normalizedSelected = normalizeAvatarType(selectedAvatar);
-    setNickname(selectedNickname);
+    const trimmedName = selectedNickname.trim() || generateRandomNickname();
+    const normalizedPoll = normalizeTargetPoll(selectedPoll);
+    const nextOutfitTheme = resolvePollOutfitTheme(normalizedPoll);
+    outfitThemeRef.current = nextOutfitTheme;
+    nicknameRef.current = trimmedName;
+    avatarTypeRef.current = normalizedSelected;
+
+    // Start 0.26s bouncy pop-in animation BEFORE setting avatarType so even a rebuilt avatar starts at scale 0.2
+    isAvatarSpawnedRef.current = true;
+    avatarSpawnAnimRef.current = { active: true, elapsed: 0, duration: 0.26, fromScale: 0.2 };
+
+    setIsChangingAvatar(false);
+    setNickname(trimmedName);
     setAvatarType(normalizedSelected);
     try {
       localStorage.setItem(AVATAR_STORAGE_KEY, normalizedSelected);
+      localStorage.setItem(NICKNAME_STORAGE_KEY, trimmedName);
     } catch {
       // ignore storage error
-    }
-    if (roomHandleRef.current?.isSubscribed() && playerRef.current) {
-      roomHandleRef.current.sendPlayerState({
-        nickname: selectedNickname,
-        avatarType: normalizedSelected,
-        x: playerRef.current.group.position.x,
-        z: playerRef.current.group.position.z,
-        rotY: playerRef.current.group.rotation.y,
-        isMoving: isMovingRef.current,
-      });
     }
 
     if (!authUserId) {
@@ -2188,80 +2648,21 @@ export default function App() {
       });
     }
 
-    // For official preset polls, always anchor metadata & candidates to PRESET_POLLS source of truth
-    const presetMatch = PRESET_POLLS.find((p) => p.id === selectedPoll.id);
-    const normalizedPoll: PollStation = presetMatch
-      ? {
-          ...presetMatch,
-          isPermanent: isPollPermanent(presetMatch),
-          expiresAt: isPollPermanent(presetMatch)
-            ? undefined
-            : presetMatch.expiresAt ?? selectedPoll.expiresAt,
-          candidates: presetMatch.candidates.map((pc) => {
-            const match = (selectedPoll.candidates || []).find(
-              (c) =>
-                c.id === pc.id ||
-                (c.symbolNumber === pc.symbolNumber && c.title === pc.title)
-            );
-            return match ? { ...pc, votes: match.votes } : pc;
-          }),
-        }
-      : selectedPoll;
-
-    const isNewPoll = normalizedPoll.id !== currentPollRef.current.id;
-    currentPollRef.current = normalizedPoll;
-    setCurrentPoll(normalizedPoll);
-
-    // Immediately replace candidates state with normalizedPoll.candidates (never retain previous poll's candidates)
-    setCandidates(normalizedPoll.candidates);
-    if (normalizedPoll.isOfficial) {
-      setOfficialChannelState(buildOfficialChannelState(normalizedPoll.candidates, onlineCountRef.current));
-    } else {
-      setOfficialChannelState({
-        activeChannelIndex: 1,
-        channelVotes: 0,
-        totalCumulativeVotes: 0,
-        allChannels: [],
-      });
-    }
-
-    // Pass normalizedPoll & its own candidates (never React `candidates` state)
-    ensurePollAndOptionsExist(normalizedPoll).then(() => {
-      syncTalliesFromDB(normalizedPoll, normalizedPoll.candidates);
-    });
-
-    // Update URL parameter
-    try {
-      const url = new URL(window.location.origin + window.location.pathname);
-      url.searchParams.set('poll', normalizedPoll.id);
-      window.history.replaceState({}, '', url.toString());
-    } catch {
-      // ignore
-    }
-
-    if (isNewPoll) {
-      // Reset voting flow for the new poll
-      isCastingRef.current = false;
-      setCurrentStep(1);
-      setHasBallot(false);
-      setHasStamped(false);
-      setHasVoted(false);
-      setUserVoteId(null);
-    }
-
     if (playerRef.current) {
+      playerRef.current.setOutfitTheme(nextOutfitTheme);
       playerRef.current.group.position.set(spawnPos.x, 0, spawnPos.z);
       playerRef.current.lookAtAngle(Math.PI);
+      playerRef.current.group.visible = true;
+      playerRef.current.group.scale.setScalar(0.2);
+      syncLocalPlayerNameTag(playerRef.current, trimmedName);
       lastBroadcastPosRef.current = { x: spawnPos.x, z: spawnPos.z, rotY: Math.PI };
     }
+    npcRef.current?.setOutfitTheme(nextOutfitTheme);
     cameraStateRef.current.targetPanOffset.set(0, 0, 0);
-    if (isNewPoll) {
-      handleCameraReset();
-    }
 
-    setLobbyResultsPoll(null);
-    setHasEntered(true);
-    setIsLobbyOpen(false);
+    sounds.playChime();
+    setIsAvatarSpawned(true);
+    setEntryStage('in_room');
 
     if (!isPollPermanent(normalizedPoll) && isPollExpired(normalizedPoll)) {
       showToast(`🏁 [${normalizedPoll.title}] 투표가 마감되어 개표 참관 모드로 입장했습니다!`);
@@ -2269,6 +2670,78 @@ export default function App() {
       showToast(`[${normalizedPoll.title}] 투표소에 입장했습니다! 1번 교부대로 이동하세요.`);
     }
   };
+
+  // In-Room Live Avatar & Nickname Hot-Swap: preserves 100% of current (x, y, z), rotation.y, camera, and voting progress!
+  const handleChangeAvatarInRoom = useCallback(
+    (selectedNickname: string, selectedAvatar: AvatarType) => {
+      const normalizedSelected = normalizeAvatarType(selectedAvatar);
+      const trimmedName = selectedNickname.trim() || generateRandomNickname();
+      const activeOutfitTheme = resolvePollOutfitTheme(currentPollRef.current);
+      outfitThemeRef.current = activeOutfitTheme;
+
+      // Update synchronous refs immediately so next heartbeat & immediate syncProfile carry the new profile
+      nicknameRef.current = trimmedName;
+      avatarTypeRef.current = normalizedSelected;
+      setIsChangingAvatar(false);
+
+      try {
+        localStorage.setItem(AVATAR_STORAGE_KEY, normalizedSelected);
+        localStorage.setItem(NICKNAME_STORAGE_KEY, trimmedName);
+      } catch {
+        // ignore storage error
+      }
+
+      let curX = spawnPos.x;
+      let curY = 0;
+      let curZ = spawnPos.z;
+      let curRotY = Math.PI;
+
+      if (sceneRef.current && playerRef.current) {
+        curX = playerRef.current.group.position.x;
+        curY = playerRef.current.group.position.y;
+        curZ = playerRef.current.group.position.z;
+        curRotY = playerRef.current.group.rotation.y;
+
+        // Detach overhead nameTag sprite before disposing old 3D avatar mesh resources
+        if (playerNameTagRef.current?.sprite.parent === playerRef.current.group) {
+          playerRef.current.group.remove(playerNameTagRef.current.sprite);
+        }
+        sceneRef.current.remove(playerRef.current.group);
+        playerRef.current.dispose();
+
+        const nextAvatar = createProceduralAvatar(normalizedSelected, undefined, activeOutfitTheme);
+        nextAvatar.group.position.set(curX, curY, curZ);
+        nextAvatar.lookAtAngle(curRotY);
+        nextAvatar.group.visible = isAvatarSpawnedRef.current;
+        nextAvatar.group.scale.setScalar(0.3);
+        syncLocalPlayerNameTag(nextAvatar, trimmedName);
+        sceneRef.current.add(nextAvatar.group);
+        playerRef.current = nextAvatar;
+      }
+
+      // Trigger 0.25s bouncy scale pop animation (0.3 -> 1.0) right on the spot
+      avatarSpawnAnimRef.current = { active: true, elapsed: 0, duration: 0.25, fromScale: 0.3 };
+
+      setNickname(trimmedName);
+      setAvatarType(normalizedSelected);
+
+      // Immediately broadcast new avatarType & nickname over existing voteverse_room_${pollId} channel without reconnecting
+      lastBroadcastTimeRef.current = performance.now();
+      lastBroadcastPosRef.current = { x: curX, z: curZ, rotY: curRotY };
+      roomHandleRef.current?.syncProfile({
+        nickname: trimmedName,
+        avatarType: normalizedSelected,
+        x: curX,
+        z: curZ,
+        rotY: curRotY,
+        isMoving: isMovingRef.current,
+      });
+
+      sounds.playChime();
+      showToast('🎭 현재 위치에서 아바타와 닉네임이 즉시 변경되었습니다!');
+    },
+    [spawnPos.x, spawnPos.z, syncLocalPlayerNameTag, showToast]
+  );
 
   // Step 1: Complete Signature
   const handleSignatureComplete = () => {
@@ -2343,12 +2816,25 @@ export default function App() {
       {/* 3D WebGL Canvas Mount Container */}
       <div ref={canvasMountRef} className="absolute inset-0 w-full h-full touch-none" />
 
-      {/* 1. Initial Avatar Selection & Polling Station Lobby Modal */}
-      {(!hasEntered || isLobbyOpen) && (
+      {/* 1-A. Direct Invite Link (?poll=ID) Resolution Floating Pill (3D room remains crystal-clear behind) */}
+      {entryStage === 'resolving_link' && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center p-4 bg-black/15">
+          <div className="rounded-2xl bg-slate-900/80 backdrop-blur-sm border border-white/15 px-5 py-3.5 shadow-2xl flex items-center gap-2.5 text-sky-200 font-bold text-xs sm:text-sm">
+            <Loader2 className="w-4 h-4 animate-spin text-sky-400 shrink-0" />
+            <span>초대받은 투표소로 이동 중입니다...</span>
+          </div>
+        </div>
+      )}
+
+      {/* 1-B. Pure Polling Station Catalog Lobby ('lobby' — zero avatar/nickname UI) */}
+      {entryStage === 'lobby' && (
         <AvatarSelectModal
-          initialPollId={currentPoll.id}
           externalPolls={allPolls}
+          authUserId={authUserId}
+          unlockedPrivatePollIds={unlockedPrivatePollIds}
+          onUnlockPrivatePoll={handleUnlockPrivatePoll}
           onPollsUpdated={handlePollsUpdated}
+          onCopyInviteLink={handleCopyPollInviteLink}
           onOpenResultsDirect={(poll, openOfficialDocs) => {
             setLobbyResultsPoll({ poll, openOfficialDocs });
             fetchPollTalliesFromDB(poll.id, poll.candidates).then((fresh) => {
@@ -2363,8 +2849,27 @@ export default function App() {
               );
             });
           }}
+          onSelectPollForEntry={handleSelectPollForEntry}
+        />
+      )}
+
+      {/* 1-C. Ultra-Simple One-Click Floating Avatar Selection Popup Directly Over Live 3D Room (Entry Mode & In-Room Change Mode) */}
+      {isInRoom && (!isAvatarSpawned || isChangingAvatar) && (
+        <PollAvatarEntryModal
+          poll={{
+            ...currentPoll,
+            candidates,
+          }}
+          mode={isAvatarSpawned && isChangingAvatar ? 'change' : 'entry'}
+          initialNickname={nickname}
           currentAvatarType={avatarType}
-          onEnter={handleEnterWorld}
+          authUserId={authUserId}
+          isPrivateUnlocked={unlockedPrivatePollIds.has(currentPoll.id)}
+          onUnlockPrivatePoll={handleUnlockPrivatePoll}
+          onBackToLobby={handleReturnToLobby}
+          onCloseChange={() => setIsChangingAvatar(false)}
+          onSelectAvatarAndSpawn={handleSpawnAvatarInRoom}
+          onApplyAvatarChange={handleChangeAvatarInRoom}
         />
       )}
 
@@ -2387,6 +2892,7 @@ export default function App() {
           <ResultsModal
             candidates={syncedLobbyPoll.candidates}
             pollTitle={syncedLobbyPoll.title}
+            pollTheme={syncedLobbyPoll.theme}
             pollId={syncedLobbyPoll.id}
             nickname={nickname}
             maxVoters={syncedLobbyPoll.maxVoters || 100}
@@ -2416,8 +2922,8 @@ export default function App() {
         );
       })()}
 
-      {/* 2. HUD & Step Pipeline Overlay */}
-      {hasEntered && !isLobbyOpen && (
+      {/* 2. HUD & Step Pipeline Overlay (shown only after avatar is spawned) */}
+      {isActiveInRoom && (
         <CollapsibleHUD
           currentStep={currentStep}
           activeZoneNear={activeZoneNear}
@@ -2440,6 +2946,7 @@ export default function App() {
           onToggleMute={handleToggleMute}
           nickname={nickname}
           pollTitle={currentPoll.title}
+          pollTheme={currentPoll.theme}
           totalVoters={totalVotes}
           maxVoters={maxCapacity}
           isOfficial={currentPoll.isOfficial}
@@ -2452,9 +2959,11 @@ export default function App() {
           onlineCount={onlineCount}
           isRealtimeConnected={isRealtimeConnected}
           onSendEmote={handleSendEmote}
+          onOpenAvatarChange={() => setIsChangingAvatar(true)}
+          onCopyInviteLink={() => handleCopyPollInviteLink(currentPoll)}
           onOpenLobby={() => {
             sounds.playClick();
-            setIsLobbyOpen(true);
+            handleReturnToLobby();
           }}
         />
       )}
@@ -2473,8 +2982,8 @@ export default function App() {
         <span>📍 내 아바타로 복귀</span>
       </button>
 
-      {/* 2-C. Right-Edge Slim Camera Quick-Control Capsule (Positioned cleanly between Top HUD & Bottom Emote Dock) */}
-      {hasEntered && !isLobbyOpen && (
+      {/* 2-C. Right-Edge Slim Camera Quick-Control Capsule (shown only after avatar is spawned) */}
+      {isActiveInRoom && (
         <div
           className="absolute right-2.5 sm:right-4 top-1/2 -translate-y-1/2 z-30 pointer-events-auto"
           aria-label="360도 시점 빠른 조작"
@@ -2543,8 +3052,8 @@ export default function App() {
         </div>
       )}
 
-      {/* 3. Mobile Virtual Joystick (bottom-left) */}
-      {hasEntered && !isLobbyOpen && (
+      {/* 3. Mobile Virtual Joystick (bottom-left, shown only after avatar is spawned) */}
+      {isActiveInRoom && (
         <div className="absolute bottom-6 left-6 z-30 pointer-events-auto sm:hidden">
           <VirtualJoystick
             onMove={handleJoystickMove}
@@ -2567,6 +3076,7 @@ export default function App() {
         <BallotPaperModal
           candidates={candidates}
           pollTitle={currentPoll.title}
+          pollTheme={currentPoll.theme}
           onComplete={handleBallotStamped}
           onClose={() => setIsBallotPaperOpen(false)}
         />
@@ -2577,6 +3087,7 @@ export default function App() {
         <ResultsModal
           candidates={candidates}
           pollTitle={currentPoll.title}
+          pollTheme={currentPoll.theme}
           pollId={currentPoll.id}
           nickname={nickname}
           maxVoters={maxCapacity}
@@ -2604,10 +3115,7 @@ export default function App() {
             setIsCertificateOpen(true);
           }}
           onResetVotes={handleResetSimulation}
-          onSwitchPoll={() => {
-            setIsResultsOpen(false);
-            setIsLobbyOpen(true);
-          }}
+          onSwitchPoll={handleReturnToLobby}
           onClose={() => setIsResultsOpen(false)}
         />
       )}
@@ -2617,6 +3125,7 @@ export default function App() {
         <CertificateModal
           nickname={nickname}
           avatarType={avatarType}
+          outfitTheme={outfitTheme}
           pollTitle={currentPoll.title}
           timestamp={voteTimestamp || '2026년 11월 7일 14:30'}
           onClose={() => setIsCertificateOpen(false)}
@@ -2624,10 +3133,7 @@ export default function App() {
             setIsCertificateOpen(false);
             setIsResultsOpen(true);
           }}
-          onOpenLobby={() => {
-            setIsCertificateOpen(false);
-            setIsLobbyOpen(true);
-          }}
+          onOpenLobby={handleReturnToLobby}
           onRestart={handleResetSimulation}
         />
       )}
@@ -2642,18 +3148,19 @@ export default function App() {
             setIsExitModalOpen(false);
             setIsResultsOpen(true);
           }}
-          onOpenLobby={() => {
-            setIsExitModalOpen(false);
-            setIsLobbyOpen(true);
-          }}
+          onOpenLobby={handleReturnToLobby}
           onRevote={handleResetSimulation}
           onClose={() => setIsExitModalOpen(false)}
         />
       )}
 
-      {/* Floating Polite Toast Notification */}
+      {/* Floating Polite Toast Notification (z-[80] so it renders cleanly above Lobby & Avatar Entry modals too) */}
       {toastMessage && (
-        <div className="absolute top-24 left-1/2 -translate-x-1/2 z-40 px-4 py-2.5 rounded-xl bg-slate-900/90 border border-sky-500/40 text-sky-200 text-xs sm:text-sm font-semibold shadow-2xl backdrop-blur-md animate-in fade-in slide-in-from-top-2 duration-200 max-w-md text-center pointer-events-none">
+        <div
+          className={`fixed left-1/2 -translate-x-1/2 z-[80] px-4 py-2.5 rounded-xl bg-slate-900/95 border border-sky-400/50 text-sky-100 text-xs sm:text-sm font-semibold shadow-2xl backdrop-blur-md animate-in fade-in slide-in-from-top-2 duration-200 max-w-md w-[90vw] sm:w-max text-center pointer-events-none ${
+            isActiveInRoom ? 'top-24' : 'top-5 sm:top-6'
+          }`}
+        >
           {toastMessage}
         </div>
       )}

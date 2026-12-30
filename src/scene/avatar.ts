@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { AvatarType, normalizeAvatarType } from '../types';
 
 export type EmoteId = 'hello' | 'clap' | 'think' | 'voted';
+export type AvatarOutfitTheme = 'default' | 'winter' | 'cinema';
 
 export interface CharacterController {
   group: THREE.Group;
@@ -9,6 +10,8 @@ export interface CharacterController {
   lookAtAngle: (angle: number) => void;
   triggerEmote: (emojiOrId: string, text?: string, emoteId?: EmoteId) => void;
   setWinterTheme: (enabled: boolean) => void;
+  setOutfitTheme: (theme: AvatarOutfitTheme) => void;
+  dispose: () => void;
   type: AvatarType | 'npc';
 }
 
@@ -341,14 +344,172 @@ const WINTER_OUTFIT_SPECS: Record<AvatarType | 'npc', WinterOutfitSpec> = {
   },
 };
 
+interface CinemaOutfitSpec {
+  kind: 'tuxedo' | 'gown' | 'usher';
+  top: number;
+  topRoughness: number;
+  topMetalness: number;
+  sleeves: number;
+  sleeveRoughness: number;
+  sleeveMetalness: number;
+  pants: number;
+  pantsRoughness: number;
+  shoes: number;
+  shoeRoughness: number;
+  shoeMetalness: number;
+  accent: number;
+  lapelOrTrim: number;
+  bowTieOrSash: number;
+  secondaryTrim: number;
+}
+
+const CINEMA_OUTFIT_SPECS: Record<AvatarType | 'npc', CinemaOutfitSpec> = {
+  // 1) male_1: 미드나잇 블랙 테일러드 턱시도 + 화이트 드레스 셔츠 + 크림슨 레드 보타이 + 왼쪽 가슴 화이트 포켓스퀘어
+  male_1: {
+    kind: 'tuxedo',
+    top: 0x181a22,
+    topRoughness: 0.56,
+    topMetalness: 0.08,
+    sleeves: 0x181a22,
+    sleeveRoughness: 0.56,
+    sleeveMetalness: 0.08,
+    pants: 0x161820,
+    pantsRoughness: 0.64,
+    shoes: 0x101116,
+    shoeRoughness: 0.2,
+    shoeMetalness: 0.18,
+    accent: 0xd92338,
+    lapelOrTrim: 0x2c3140,
+    bowTieOrSash: 0xd92338, // Crimson Red bow tie
+    secondaryTrim: 0xffffff, // Crisp white pocket square
+  },
+  // 2) male_2: 크림 아이보리 화이트 디너 자켓(블랙 라펠) + 화이트 셔츠 + 블랙 보타이 + 골드 미니 부토니에 + 블랙 팬츠
+  male_2: {
+    kind: 'tuxedo',
+    top: 0xf7f2e7,
+    topRoughness: 0.64,
+    topMetalness: 0.03,
+    sleeves: 0xf7f2e7,
+    sleeveRoughness: 0.64,
+    sleeveMetalness: 0.03,
+    pants: 0x171922,
+    pantsRoughness: 0.64,
+    shoes: 0x101116,
+    shoeRoughness: 0.2,
+    shoeMetalness: 0.18,
+    accent: 0xf4c952,
+    lapelOrTrim: 0x191b24, // Jet black contrast satin lapel
+    bowTieOrSash: 0x181922, // Classic black bow tie
+    secondaryTrim: 0xf4c952, // Champagne gold mini boutonnière
+  },
+  // 3) male_3: 시그니처 안경 + 로열 네이비 벨벳 턱시도 + 화이트 셔츠 + 샴페인 골드 보타이 + 버건디 커머번드 & 네이비 팬츠
+  male_3: {
+    kind: 'tuxedo',
+    top: 0x1e396d,
+    topRoughness: 0.68,
+    topMetalness: 0.06,
+    sleeves: 0x1e396d,
+    sleeveRoughness: 0.68,
+    sleeveMetalness: 0.06,
+    pants: 0x182d57,
+    pantsRoughness: 0.66,
+    shoes: 0x17151a,
+    shoeRoughness: 0.22,
+    shoeMetalness: 0.16,
+    accent: 0xf0c862,
+    lapelOrTrim: 0x112040, // Midnight navy satin lapel
+    bowTieOrSash: 0xf0c862, // Champagne gold bow tie
+    secondaryTrim: 0x8f1e36, // Burgundy pleated cummerbund
+  },
+  // 4) female_1: 샴페인 골드 & 크림 실크 A라인 이브닝드레스 + 미니 진주 목걸이 + 단발 골드/진주 헤어핀
+  female_1: {
+    kind: 'gown',
+    top: 0xf1cf82,
+    topRoughness: 0.42,
+    topMetalness: 0.18,
+    sleeves: 0xf8d5bc,
+    sleeveRoughness: 0.82,
+    sleeveMetalness: 0.0,
+    pants: 0xf8d5bc,
+    pantsRoughness: 0.82,
+    shoes: 0xe6bf6a,
+    shoeRoughness: 0.28,
+    shoeMetalness: 0.25,
+    accent: 0xf4cb58,
+    lapelOrTrim: 0xfff8e7, // Cream silk sweetheart & hem ruffle
+    bowTieOrSash: 0xe0b14d, // Warm champagne-gold waist sash
+    secondaryTrim: 0xfffdf8, // Lustrous pearls
+  },
+  // 5) female_2: 로열 에메랄드 그린 벨벳 이브닝드레스 + 화이트/실버 크리스탈 네크리스 + 실버·골드 미니 티아라
+  female_2: {
+    kind: 'gown',
+    top: 0x15855e,
+    topRoughness: 0.6,
+    topMetalness: 0.08,
+    sleeves: 0xf8d5bc,
+    sleeveRoughness: 0.82,
+    sleeveMetalness: 0.0,
+    pants: 0xf8d5bc,
+    pantsRoughness: 0.82,
+    shoes: 0xeaf0f8,
+    shoeRoughness: 0.26,
+    shoeMetalness: 0.26,
+    accent: 0xf2c85b,
+    lapelOrTrim: 0xdaf4ea, // Luminous silver-mint hem trim
+    bowTieOrSash: 0x0d5c40, // Deep emerald satin waist ribbon
+    secondaryTrim: 0xf4f9ff, // White/silver crystals
+  },
+  // 6) female_3: 로즈 핑크 실크 시사회 드레스 + 허리 골드 리본 벨트 & 어깨 숄 디테일 + 진주 펜던트 목걸이
+  female_3: {
+    kind: 'gown',
+    top: 0xe87896,
+    topRoughness: 0.45,
+    topMetalness: 0.1,
+    sleeves: 0xf8d5bc,
+    sleeveRoughness: 0.82,
+    sleeveMetalness: 0.0,
+    pants: 0xf8d5bc,
+    pantsRoughness: 0.82,
+    shoes: 0xde6d8b,
+    shoeRoughness: 0.28,
+    shoeMetalness: 0.22,
+    accent: 0xf2c85b,
+    lapelOrTrim: 0xf8b9ca, // Soft blush-rose silk shoulder shawl
+    bowTieOrSash: 0xf2c85b, // Champagne-gold ribbon belt
+    secondaryTrim: 0xfffdf8, // Pearl pendant
+  },
+  // NPC Premiere Box-Office / VIP Concierge Officer
+  npc: {
+    kind: 'usher',
+    top: 0x7d1e32,
+    topRoughness: 0.62,
+    topMetalness: 0.06,
+    sleeves: 0xfaf6ee,
+    sleeveRoughness: 0.78,
+    sleeveMetalness: 0.0,
+    pants: 0x1a1922,
+    pantsRoughness: 0.68,
+    shoes: 0x121218,
+    shoeRoughness: 0.24,
+    shoeMetalness: 0.14,
+    accent: 0xf0c862,
+    lapelOrTrim: 0x24151c,
+    bowTieOrSash: 0xf0c862,
+    secondaryTrim: 0xffffff,
+  },
+};
+
 export function createProceduralAvatar(
   rawType: AvatarType | 'male' | 'female' | 'npc',
   _colorSeed?: string,
-  initialWinterTheme = false
+  initialTheme: AvatarOutfitTheme | boolean = 'default'
 ): CharacterController {
   const type: AvatarType | 'npc' = rawType === 'npc' ? 'npc' : normalizeAvatarType(rawType);
   const spec = AVATAR_SPECS[type];
   const winterSpec = WINTER_OUTFIT_SPECS[type];
+  const cinemaSpec = CINEMA_OUTFIT_SPECS[type];
+  const resolvedInitialTheme: AvatarOutfitTheme =
+    typeof initialTheme === 'boolean' ? (initialTheme ? 'winter' : 'default') : initialTheme;
 
   const group = new THREE.Group();
   group.name = `avatar_${type}`;
@@ -500,10 +661,14 @@ export function createProceduralAvatar(
   torsoMesh.receiveShadow = true;
   torsoGroup.add(torsoMesh);
 
+  const defaultOutfitDetailsGroup = new THREE.Group();
+  defaultOutfitDetailsGroup.name = 'defaultOutfitDetailsGroup';
+  torsoGroup.add(defaultOutfitDetailsGroup);
+
   const collarRing = new THREE.Mesh(new THREE.TorusGeometry(0.105, 0.032, 10, 20), collarMat);
   collarRing.rotation.x = Math.PI / 2;
   collarRing.position.set(0, 0.455, 0.0);
-  torsoGroup.add(collarRing);
+  defaultOutfitDetailsGroup.add(collarRing);
 
   // Outfit-specific sculpted clay details (100% preserved across all 6 variants + NPC)
   if (spec.outfitKind === 'mustardKnit') {
@@ -511,21 +676,21 @@ export function createProceduralAvatar(
     hemMesh.rotation.x = Math.PI / 2;
     hemMesh.scale.set(1.06, 0.86, 1.0);
     hemMesh.position.y = 0.05;
-    torsoGroup.add(hemMesh);
+    defaultOutfitDetailsGroup.add(hemMesh);
 
     const buttonGeo = new THREE.SphereGeometry(0.017, 10, 8);
     [0.35, 0.25, 0.15].forEach((by) => {
       const btn = new THREE.Mesh(buttonGeo, accentMat);
       btn.scale.set(1, 1, 0.5);
       btn.position.set(0, by, 0.172);
-      torsoGroup.add(btn);
+      defaultOutfitDetailsGroup.add(btn);
     });
   } else if (spec.outfitKind === 'mintSweat') {
     const hemMesh = new THREE.Mesh(new THREE.TorusGeometry(0.182, 0.034, 10, 22), collarMat);
     hemMesh.rotation.x = Math.PI / 2;
     hemMesh.scale.set(1.06, 0.86, 1.0);
     hemMesh.position.y = 0.05;
-    torsoGroup.add(hemMesh);
+    defaultOutfitDetailsGroup.add(hemMesh);
 
     const chestPatch = new THREE.Mesh(
       new THREE.CapsuleGeometry(0.028, 0.025, 6, 10),
@@ -533,7 +698,7 @@ export function createProceduralAvatar(
     );
     chestPatch.scale.set(1.2, 0.85, 0.35);
     chestPatch.position.set(0.085, 0.31, 0.165);
-    torsoGroup.add(chestPatch);
+    defaultOutfitDetailsGroup.add(chestPatch);
   } else if (spec.outfitKind === 'cardiganShirt') {
     const creamShirtMat = new THREE.MeshStandardMaterial({
       color: 0xfaf3e7,
@@ -543,7 +708,7 @@ export function createProceduralAvatar(
     const innerShirt = new THREE.Mesh(new THREE.CapsuleGeometry(0.068, 0.22, 8, 12), creamShirtMat);
     innerShirt.scale.set(1.0, 1.0, 0.45);
     innerShirt.position.set(0, 0.28, 0.152);
-    torsoGroup.add(innerShirt);
+    defaultOutfitDetailsGroup.add(innerShirt);
 
     const btnMat = new THREE.MeshStandardMaterial({ color: 0x3f434c, roughness: 0.6 });
     const btnGeo = new THREE.SphereGeometry(0.015, 10, 8);
@@ -551,44 +716,44 @@ export function createProceduralAvatar(
       const btn = new THREE.Mesh(btnGeo, btnMat);
       btn.scale.set(1, 1, 0.55);
       btn.position.set(0.052, by, 0.172);
-      torsoGroup.add(btn);
+      defaultOutfitDetailsGroup.add(btn);
     });
 
     const hemMesh = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.03, 10, 22), topMat);
     hemMesh.rotation.x = Math.PI / 2;
     hemMesh.scale.set(1.06, 0.86, 1.0);
     hemMesh.position.y = 0.05;
-    torsoGroup.add(hemMesh);
+    defaultOutfitDetailsGroup.add(hemMesh);
   } else if (spec.outfitKind === 'coralKnit') {
     const hemMesh = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.032, 10, 22), collarMat);
     hemMesh.rotation.x = Math.PI / 2;
     hemMesh.scale.set(1.06, 0.86, 1.0);
     hemMesh.position.y = 0.05;
-    torsoGroup.add(hemMesh);
+    defaultOutfitDetailsGroup.add(hemMesh);
 
     const trimGeo = new THREE.SphereGeometry(0.025, 12, 10);
     [-0.045, 0.045].forEach((tx) => {
       const trim = new THREE.Mesh(trimGeo, accentMat);
       trim.position.set(tx, 0.43, 0.125);
-      torsoGroup.add(trim);
+      defaultOutfitDetailsGroup.add(trim);
     });
   } else if (spec.outfitKind === 'vestWhiteSleeves') {
     const whiteHem = new THREE.Mesh(new THREE.TorusGeometry(0.182, 0.032, 10, 22), collarMat);
     whiteHem.rotation.x = Math.PI / 2;
     whiteHem.scale.set(1.06, 0.86, 1.0);
     whiteHem.position.y = 0.045;
-    torsoGroup.add(whiteHem);
+    defaultOutfitDetailsGroup.add(whiteHem);
 
     const shirtFront = new THREE.Mesh(new THREE.SphereGeometry(0.075, 12, 10), collarMat);
     shirtFront.scale.set(1.15, 0.85, 0.45);
     shirtFront.position.set(0, 0.405, 0.135);
-    torsoGroup.add(shirtFront);
+    defaultOutfitDetailsGroup.add(shirtFront);
 
     [-0.2, 0.2].forEach((sx) => {
       const armhole = new THREE.Mesh(new THREE.TorusGeometry(0.072, 0.018, 8, 14), topMat);
       armhole.rotation.y = Math.PI / 2;
       armhole.position.set(sx, 0.36, 0);
-      torsoGroup.add(armhole);
+      defaultOutfitDetailsGroup.add(armhole);
     });
   } else if (spec.outfitKind === 'lavenderDress') {
     const skirtMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.195, 0.255, 0.25, 22), topMat);
@@ -596,38 +761,38 @@ export function createProceduralAvatar(
     skirtMesh.position.y = -0.02;
     skirtMesh.castShadow = true;
     skirtMesh.receiveShadow = true;
-    torsoGroup.add(skirtMesh);
+    defaultOutfitDetailsGroup.add(skirtMesh);
 
     const skirtHem = new THREE.Mesh(new THREE.TorusGeometry(0.246, 0.025, 10, 24), collarMat);
     skirtHem.rotation.x = Math.PI / 2;
     skirtHem.scale.set(1.04, 0.9, 1.0);
     skirtHem.position.y = -0.14;
-    torsoGroup.add(skirtHem);
+    defaultOutfitDetailsGroup.add(skirtHem);
 
     const beltMesh = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.022, 10, 22), accentMat);
     beltMesh.rotation.x = Math.PI / 2;
     beltMesh.scale.set(1.07, 0.88, 1.0);
     beltMesh.position.y = 0.11;
-    torsoGroup.add(beltMesh);
+    defaultOutfitDetailsGroup.add(beltMesh);
   } else {
     const badge = new THREE.Mesh(
       new THREE.BoxGeometry(0.11, 0.13, 0.022),
       new THREE.MeshStandardMaterial({ color: 0xfffaf2, roughness: 0.6, metalness: 0.0 })
     );
     badge.position.set(0.075, 0.23, 0.175);
-    torsoGroup.add(badge);
+    defaultOutfitDetailsGroup.add(badge);
 
     const badgeStripe = new THREE.Mesh(
       new THREE.BoxGeometry(0.095, 0.03, 0.025),
       new THREE.MeshStandardMaterial({ color: 0x5dae74, roughness: 0.6 })
     );
     badgeStripe.position.set(0.075, 0.27, 0.176);
-    torsoGroup.add(badgeStripe);
+    defaultOutfitDetailsGroup.add(badgeStripe);
 
     const lanyard = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.18, 8), accentMat);
     lanyard.rotation.z = -0.35;
     lanyard.position.set(0.04, 0.36, 0.155);
-    torsoGroup.add(lanyard);
+    defaultOutfitDetailsGroup.add(lanyard);
   }
 
   // Short rounded neck
@@ -1315,13 +1480,624 @@ export function createProceduralAvatar(
     });
   }
 
-  const setWinterTheme = (enabled: boolean) => {
-    winterTorsoGroup.visible = enabled;
-    winterHeadGroup.visible = enabled;
-    leftWinterCuff.visible = enabled;
-    rightWinterCuff.visible = enabled;
+  // ========================================================
+  // Cinema Red Carpet Premiere Dress-Code Layer (Activated when theme === 'cinema')
+  // Tailored Tuxedos & Bow Ties (male_1..3), Flared Bell-Volume Evening Gowns & Jewelry (female_1..3),
+  // and Premiere Concierge Uniform (npc). Zero leg-through-skirt or hand/clap clipping!
+  // ========================================================
+  const cinemaTorsoGroup = new THREE.Group();
+  cinemaTorsoGroup.name = 'cinemaTorsoGroup';
+  torsoGroup.add(cinemaTorsoGroup);
+
+  const cinemaHeadGroup = new THREE.Group();
+  cinemaHeadGroup.name = 'cinemaHeadGroup';
+  headGroup.add(cinemaHeadGroup);
+
+  const leftCinemaUpperArmGroup = new THREE.Group();
+  leftCinemaUpperArmGroup.name = 'leftCinemaUpperArmGroup';
+  leftArm.add(leftCinemaUpperArmGroup);
+
+  const rightCinemaUpperArmGroup = new THREE.Group();
+  rightCinemaUpperArmGroup.name = 'rightCinemaUpperArmGroup';
+  rightArm.add(rightCinemaUpperArmGroup);
+
+  const leftCinemaCuffGroup = new THREE.Group();
+  leftCinemaCuffGroup.name = 'leftCinemaCuffGroup';
+  leftElbow.add(leftCinemaCuffGroup);
+
+  const rightCinemaCuffGroup = new THREE.Group();
+  rightCinemaCuffGroup.name = 'rightCinemaCuffGroup';
+  rightElbow.add(rightCinemaCuffGroup);
+
+  const crispWhiteShirtMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.68,
+    metalness: 0.02,
+  });
+  const champagneGoldMetalMat = new THREE.MeshStandardMaterial({
+    color: 0xf3ca5c,
+    roughness: 0.28,
+    metalness: 0.42,
+  });
+  const pearlLustreMat = new THREE.MeshStandardMaterial({
+    color: 0xfffdf8,
+    roughness: 0.2,
+    metalness: 0.14,
+  });
+  const silverCrystalMat = new THREE.MeshStandardMaterial({
+    color: 0xf4f9ff,
+    roughness: 0.16,
+    metalness: 0.42,
+  });
+
+  const buildClayBowTie = (bowColor: number, isMetallic = false): THREE.Group => {
+    const bowGroup = new THREE.Group();
+    const bowMat = new THREE.MeshStandardMaterial({
+      color: bowColor,
+      roughness: isMetallic ? 0.3 : 0.44,
+      metalness: isMetallic ? 0.34 : 0.08,
+    });
+
+    // Plump center silk knot
+    const knot = new THREE.Mesh(new THREE.SphereGeometry(0.021, 12, 10), bowMat);
+    knot.scale.set(0.92, 0.9, 0.8);
+    knot.castShadow = true;
+    bowGroup.add(knot);
+
+    // Sculpted left & right flared butterfly bow wings
+    const wingGeo = new THREE.ConeGeometry(0.036, 0.068, 12);
+    [-1, 1].forEach((side) => {
+      const wing = new THREE.Mesh(wingGeo, bowMat);
+      wing.rotation.z = side * (Math.PI / 2);
+      wing.scale.set(1.0, 1.0, 0.56);
+      wing.position.set(side * 0.038, 0, -0.002);
+      wing.castShadow = true;
+      bowGroup.add(wing);
+
+      const outerLobe = new THREE.Mesh(new THREE.SphereGeometry(0.026, 12, 10), bowMat);
+      outerLobe.scale.set(0.68, 1.22, 0.52);
+      outerLobe.position.set(side * 0.062, 0, 0);
+      outerLobe.castShadow = true;
+      bowGroup.add(outerLobe);
+    });
+
+    return bowGroup;
   };
-  setWinterTheme(initialWinterTheme);
+
+  if (cinemaSpec.kind === 'tuxedo' || cinemaSpec.kind === 'usher') {
+    const lapelMat = new THREE.MeshStandardMaterial({
+      color: cinemaSpec.lapelOrTrim,
+      roughness: 0.28,
+      metalness: 0.16,
+    });
+
+    // 1) Brilliant White Dress Shirt V-Bib & Wing-Tip Collar
+    const shirtBib = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.076, 0.175, 8, 14),
+      crispWhiteShirtMat
+    );
+    shirtBib.scale.set(1.04, 1.0, 0.36);
+    shirtBib.position.set(0, 0.312, 0.156);
+    shirtBib.castShadow = true;
+    cinemaTorsoGroup.add(shirtBib);
+
+    const collarWingGeo = new THREE.BoxGeometry(0.056, 0.038, 0.018);
+    [-1, 1].forEach((side) => {
+      const wing = new THREE.Mesh(collarWingGeo, crispWhiteShirtMat);
+      wing.position.set(side * 0.044, 0.456, 0.118);
+      wing.rotation.set(-0.25, side * -0.34, side * -0.24);
+      cinemaTorsoGroup.add(wing);
+    });
+
+    // Tiny dress shirt studs down center placket
+    const studMat = new THREE.MeshStandardMaterial({
+      color: type === 'male_3' || type === 'npc' ? 0xf3ca5c : 0x1a1c24,
+      roughness: 0.28,
+      metalness: 0.35,
+    });
+    const studGeo = new THREE.SphereGeometry(0.0105, 8, 8);
+    [0.355, 0.295, 0.235].forEach((sy) => {
+      const stud = new THREE.Mesh(studGeo, studMat);
+      stud.scale.set(1, 1, 0.55);
+      stud.position.set(0, sy, 0.181);
+      cinemaTorsoGroup.add(stud);
+    });
+
+    // 2) Sculpted Satin V-Neck Tuxedo Lapels + Waist Closure Button + Tailored Jacket Hem
+    const lapelGeo = new THREE.CapsuleGeometry(0.025, 0.21, 8, 12);
+    [-1, 1].forEach((side) => {
+      const lapel = new THREE.Mesh(lapelGeo, lapelMat);
+      lapel.scale.set(1.12, 1.0, 0.52);
+      lapel.position.set(side * 0.064, 0.305, 0.162);
+      lapel.rotation.set(-0.14, side * 0.18, side * -0.32);
+      lapel.castShadow = true;
+      cinemaTorsoGroup.add(lapel);
+    });
+
+    const waistBtn = new THREE.Mesh(new THREE.SphereGeometry(0.016, 10, 8), lapelMat);
+    waistBtn.scale.set(1, 1, 0.55);
+    waistBtn.position.set(0, 0.165, 0.178);
+    cinemaTorsoGroup.add(waistBtn);
+
+    const tuxHem = new THREE.Mesh(new THREE.TorusGeometry(0.184, 0.026, 10, 22), topMat);
+    tuxHem.rotation.x = Math.PI / 2;
+    tuxHem.scale.set(1.07, 0.87, 1.0);
+    tuxHem.position.y = 0.045;
+    cinemaTorsoGroup.add(tuxHem);
+
+    // 3) 3D Sculpted Bow Tie (Crimson for male_1, Jet Black for male_2, Champagne Gold for male_3 & npc)
+    const isGoldBow = type === 'male_3' || type === 'npc';
+    const bowTie = buildClayBowTie(cinemaSpec.bowTieOrSash, isGoldBow);
+    bowTie.position.set(0, 0.436, 0.158);
+    bowTie.rotation.x = -0.08;
+    cinemaTorsoGroup.add(bowTie);
+
+    // 4) Crisp White Shirt Cuffs + Gold Cufflinks (cleanly above hands so 3-clap palms stay 100% clear)
+    const shirtCuffGeo = new THREE.TorusGeometry(0.047, 0.011, 8, 18);
+    const cuffStudGeo = new THREE.SphereGeometry(0.01, 8, 8);
+    [
+      { grp: leftCinemaCuffGroup, side: -1 },
+      { grp: rightCinemaCuffGroup, side: 1 },
+    ].forEach(({ grp, side }) => {
+      const cuff = new THREE.Mesh(shirtCuffGeo, crispWhiteShirtMat);
+      cuff.rotation.x = Math.PI / 2;
+      cuff.position.set(0, -0.132, 0);
+      grp.add(cuff);
+
+      const link = new THREE.Mesh(cuffStudGeo, champagneGoldMetalMat);
+      link.position.set(side * 0.052, -0.132, 0.008);
+      grp.add(link);
+    });
+
+    // 5) Character-Specific Premiere Accents
+    if (type === 'male_1') {
+      // Crisp White Folded Pocket Square on anatomical left breast pocket (+X)
+      const welt = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.012, 0.014), lapelMat);
+      welt.position.set(0.092, 0.305, 0.166);
+      welt.rotation.z = -0.06;
+      cinemaTorsoGroup.add(welt);
+
+      const peakGeo = new THREE.ConeGeometry(0.022, 0.038, 4);
+      const peak1 = new THREE.Mesh(peakGeo, crispWhiteShirtMat);
+      peak1.scale.set(1.0, 1.0, 0.35);
+      peak1.position.set(0.082, 0.326, 0.165);
+      peak1.rotation.z = 0.16;
+      cinemaTorsoGroup.add(peak1);
+
+      const peak2 = new THREE.Mesh(peakGeo, crispWhiteShirtMat);
+      peak2.scale.set(0.88, 0.88, 0.35);
+      peak2.position.set(0.103, 0.323, 0.164);
+      peak2.rotation.z = -0.18;
+      cinemaTorsoGroup.add(peak2);
+    } else if (type === 'male_2') {
+      // Champagne-Gold Mini Boutonnière (chest corsage floret) on anatomical left lapel/chest (+X)
+      const corsageGroup = new THREE.Group();
+      corsageGroup.position.set(0.088, 0.324, 0.172);
+      corsageGroup.rotation.set(0.15, -0.2, -0.15);
+
+      const roseCenter = new THREE.Mesh(
+        new THREE.SphereGeometry(0.019, 12, 10),
+        champagneGoldMetalMat
+      );
+      corsageGroup.add(roseCenter);
+
+      [0, (Math.PI * 2) / 3, (Math.PI * 4) / 3].forEach((ang) => {
+        const petal = new THREE.Mesh(
+          new THREE.SphereGeometry(0.013, 10, 8),
+          champagneGoldMetalMat
+        );
+        petal.scale.set(1.1, 0.8, 0.65);
+        petal.position.set(Math.cos(ang) * 0.015, Math.sin(ang) * 0.015, -0.003);
+        corsageGroup.add(petal);
+      });
+
+      const pearlPip = new THREE.Mesh(new THREE.SphereGeometry(0.008, 8, 8), pearlLustreMat);
+      pearlPip.position.set(0, 0, 0.016);
+      corsageGroup.add(pearlPip);
+
+      const pinStem = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.0035, 0.0035, 0.038, 6),
+        champagneGoldMetalMat
+      );
+      pinStem.position.set(0.004, -0.025, -0.003);
+      pinStem.rotation.z = 0.22;
+      corsageGroup.add(pinStem);
+
+      cinemaTorsoGroup.add(corsageGroup);
+    } else if (type === 'male_3') {
+      // Pleated Burgundy Silk Cummerbund around waist
+      const cummerbundMat = new THREE.MeshStandardMaterial({
+        color: cinemaSpec.secondaryTrim,
+        roughness: 0.44,
+        metalness: 0.08,
+      });
+      [0.068, 0.095, 0.122].forEach((cy, idx) => {
+        const pleat = new THREE.Mesh(
+          new THREE.TorusGeometry(0.187 + idx * 0.001, 0.018, 10, 24),
+          cummerbundMat
+        );
+        pleat.rotation.x = Math.PI / 2;
+        pleat.scale.set(1.07, 0.88, 1.0);
+        pleat.position.y = cy;
+        pleat.castShadow = true;
+        cinemaTorsoGroup.add(pleat);
+      });
+
+      // Subtle champagne-gold pocket edge peek
+      const goldWelt = new THREE.Mesh(
+        new THREE.BoxGeometry(0.052, 0.011, 0.014),
+        champagneGoldMetalMat
+      );
+      goldWelt.position.set(0.092, 0.31, 0.165);
+      goldWelt.rotation.z = -0.05;
+      cinemaTorsoGroup.add(goldWelt);
+    } else if (type === 'npc') {
+      // Premiere VIP Concierge Gold Lapel Pin
+      const vipBadge = new THREE.Mesh(
+        new THREE.BoxGeometry(0.072, 0.042, 0.016),
+        champagneGoldMetalMat
+      );
+      vipBadge.position.set(0.088, 0.29, 0.172);
+      cinemaTorsoGroup.add(vipBadge);
+    }
+  } else if (cinemaSpec.kind === 'gown') {
+    // ========================================================
+    // Clay Bell-Shaped Flared A-Line Evening Gown (female_1, female_2, female_3)
+    // Bottom-to-top LatheGeometry points ensure outward front normals + wide bell clearance
+    // so swinging legs (0.58 rad walk / 0.42 rad jump) NEVER poke through the dress!
+    // ========================================================
+    const gownMat = new THREE.MeshStandardMaterial({
+      color: cinemaSpec.top,
+      roughness: cinemaSpec.topRoughness,
+      metalness: cinemaSpec.topMetalness,
+      side: THREE.DoubleSide,
+    });
+    const trimMat = new THREE.MeshStandardMaterial({
+      color: cinemaSpec.lapelOrTrim,
+      roughness: 0.48,
+      metalness: 0.08,
+    });
+    const sashMat = new THREE.MeshStandardMaterial({
+      color: cinemaSpec.bowTieOrSash,
+      roughness: type === 'female_2' ? 0.44 : 0.32,
+      metalness: type === 'female_2' ? 0.1 : 0.32,
+    });
+
+    const bellPoints = [
+      new THREE.Vector2(0.342, -0.35),
+      new THREE.Vector2(0.366, -0.342),
+      new THREE.Vector2(0.356, -0.315),
+      new THREE.Vector2(0.332, -0.25),
+      new THREE.Vector2(0.296, -0.17),
+      new THREE.Vector2(0.262, -0.09),
+      new THREE.Vector2(0.232, -0.01),
+      new THREE.Vector2(0.214, 0.06),
+      new THREE.Vector2(0.198, 0.13),
+    ];
+    const bellSkirtGeo = new THREE.LatheGeometry(bellPoints, 28);
+    const bellSkirtMesh = new THREE.Mesh(bellSkirtGeo, gownMat);
+    bellSkirtMesh.scale.set(1.03, 1.0, 0.96);
+    bellSkirtMesh.castShadow = true;
+    bellSkirtMesh.receiveShadow = true;
+    cinemaTorsoGroup.add(bellSkirtMesh);
+
+    // Rolled clay silk hem border at bottom of bell skirt
+    const gownHem = new THREE.Mesh(new THREE.TorusGeometry(0.358, 0.022, 10, 28), trimMat);
+    gownHem.rotation.x = Math.PI / 2;
+    gownHem.scale.set(1.03, 0.96, 1.0);
+    gownHem.position.y = -0.342;
+    gownHem.castShadow = true;
+    cinemaTorsoGroup.add(gownHem);
+
+    // Open evening-gown neckline skin decolletage insert so collarbone jewelry pops warmly
+    const necklineSkin = new THREE.Mesh(new THREE.SphereGeometry(0.092, 14, 12), skinMat);
+    necklineSkin.scale.set(1.22, 0.68, 0.56);
+    necklineSkin.position.set(0, 0.435, 0.112);
+    cinemaTorsoGroup.add(necklineSkin);
+
+    // Waist Sash / Belt common base
+    const waistSash = new THREE.Mesh(new THREE.TorusGeometry(0.194, 0.023, 10, 24), sashMat);
+    waistSash.rotation.x = Math.PI / 2;
+    waistSash.scale.set(1.07, 0.89, 1.0);
+    waistSash.position.y = 0.128;
+    waistSash.castShadow = true;
+    cinemaTorsoGroup.add(waistSash);
+
+    if (type === 'female_1') {
+      // 4) female_1: Champagne Gold & Cream Silk A-Line Gown + Mini Pearl Necklace + Bob Gold/Pearl Hairpin
+      // Cream silk sweetheart bodice trim & second cream silk hem layer
+      const sweetheartTrim = new THREE.Mesh(
+        new THREE.TorusGeometry(0.128, 0.018, 10, 22, Math.PI),
+        trimMat
+      );
+      sweetheartTrim.rotation.set(Math.PI * 0.62, 0, 0);
+      sweetheartTrim.scale.set(1.12, 0.72, 1.0);
+      sweetheartTrim.position.set(0, 0.392, 0.082);
+      cinemaTorsoGroup.add(sweetheartTrim);
+
+      const secondCreamRuffle = new THREE.Mesh(
+        new THREE.TorusGeometry(0.344, 0.015, 8, 28),
+        champagneGoldMetalMat
+      );
+      secondCreamRuffle.rotation.x = Math.PI / 2;
+      secondCreamRuffle.scale.set(1.03, 0.96, 1.0);
+      secondCreamRuffle.position.y = -0.312;
+      cinemaTorsoGroup.add(secondCreamRuffle);
+
+      // Delicate champagne-gold silk cap-sleeve puffs on upper shoulders
+      const capGeo = new THREE.SphereGeometry(0.068, 14, 12);
+      [leftCinemaUpperArmGroup, rightCinemaUpperArmGroup].forEach((armGrp) => {
+        const cap = new THREE.Mesh(capGeo, gownMat);
+        cap.scale.set(1.04, 0.78, 1.04);
+        cap.position.set(0, -0.024, 0);
+        cap.castShadow = true;
+        armGrp.add(cap);
+      });
+
+      // Mini Pearl Necklace around neckline (9 lustrous cream pearls)
+      const pearlGeo = new THREE.SphereGeometry(0.0145, 10, 8);
+      for (let i = -4; i <= 4; i++) {
+        const ang = (i / 4) * 0.95;
+        const pearl = new THREE.Mesh(pearlGeo, pearlLustreMat);
+        pearl.position.set(
+          Math.sin(ang) * 0.098,
+          0.456 - Math.cos(ang) * 0.032,
+          0.042 + Math.cos(ang) * 0.102
+        );
+        cinemaTorsoGroup.add(pearl);
+      }
+
+      // Gold & Pearl Hairpin on her bob hair
+      const hairpinGroup = new THREE.Group();
+      hairpinGroup.position.set(0.228, 0.088, 0.162);
+      hairpinGroup.rotation.set(0.16, 0.58, -0.26);
+
+      const goldBar = new THREE.Mesh(
+        new THREE.CapsuleGeometry(0.011, 0.056, 6, 10),
+        champagneGoldMetalMat
+      );
+      goldBar.rotation.z = Math.PI / 2;
+      hairpinGroup.add(goldBar);
+
+      [-0.016, 0.016].forEach((px) => {
+        const pinPearl = new THREE.Mesh(
+          new THREE.SphereGeometry(0.016, 10, 8),
+          pearlLustreMat
+        );
+        pinPearl.position.set(px, 0.003, 0.012);
+        hairpinGroup.add(pinPearl);
+      });
+      cinemaHeadGroup.add(hairpinGroup);
+    } else if (type === 'female_2') {
+      // 5) female_2: Royal Emerald Velvet Gown + White/Silver Crystal Necklace + Silver-Gold Mini Tiara
+      // Emerald velvet flutter shoulder straps
+      const strapGeo = new THREE.SphereGeometry(0.066, 14, 12);
+      [leftCinemaUpperArmGroup, rightCinemaUpperArmGroup].forEach((armGrp) => {
+        const strap = new THREE.Mesh(strapGeo, gownMat);
+        strap.scale.set(1.02, 0.72, 1.02);
+        strap.position.set(0, -0.022, 0);
+        strap.castShadow = true;
+        armGrp.add(strap);
+      });
+
+      // Silver crystal brooch on front emerald waist ribbon
+      const waistGem = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.026, 0),
+        silverCrystalMat
+      );
+      waistGem.scale.set(1.1, 1.25, 0.6);
+      waistGem.position.set(0, 0.128, 0.195);
+      cinemaTorsoGroup.add(waistGem);
+
+      // White/Silver Crystal Necklace + Faceted Center Drop
+      const crystalPipGeo = new THREE.OctahedronGeometry(0.015, 0);
+      for (let i = -4; i <= 4; i++) {
+        const ang = (i / 4) * 0.95;
+        const pip = new THREE.Mesh(crystalPipGeo, silverCrystalMat);
+        pip.position.set(
+          Math.sin(ang) * 0.098,
+          0.456 - Math.cos(ang) * 0.032,
+          0.042 + Math.cos(ang) * 0.102
+        );
+        cinemaTorsoGroup.add(pip);
+      }
+      const centerDrop = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.024, 0),
+        silverCrystalMat
+      );
+      centerDrop.scale.set(0.85, 1.25, 0.65);
+      centerDrop.position.set(0, 0.402, 0.15);
+      cinemaTorsoGroup.add(centerDrop);
+
+      // Cute Miniature Silver & Gold Tiara / Hair Corsage perched cleanly atop crown (forward of low bun!)
+      const tiaraGroup = new THREE.Group();
+      tiaraGroup.position.set(0, 0.286, 0.052);
+      tiaraGroup.rotation.x = -0.16;
+
+      const tiaraBand = new THREE.Mesh(
+        new THREE.TorusGeometry(0.132, 0.014, 10, 24, Math.PI),
+        silverCrystalMat
+      );
+      tiaraBand.rotation.set(Math.PI * 0.36, 0, 0);
+      tiaraGroup.add(tiaraBand);
+
+      // Center gold & crystal tiara spire + 2 side spires
+      const centerSpire = new THREE.Mesh(
+        new THREE.ConeGeometry(0.026, 0.072, 6),
+        champagneGoldMetalMat
+      );
+      centerSpire.position.set(0, 0.052, 0.108);
+      centerSpire.rotation.x = 0.18;
+      tiaraGroup.add(centerSpire);
+
+      const topJewel = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.018, 0),
+        silverCrystalMat
+      );
+      topJewel.position.set(0, 0.09, 0.116);
+      tiaraGroup.add(topJewel);
+
+      [-1, 1].forEach((side) => {
+        const sideSpire = new THREE.Mesh(
+          new THREE.ConeGeometry(0.019, 0.048, 6),
+          silverCrystalMat
+        );
+        sideSpire.position.set(side * 0.062, 0.036, 0.092);
+        sideSpire.rotation.set(0.16, 0, side * -0.22);
+        tiaraGroup.add(sideSpire);
+
+        const sideGoldPip = new THREE.Mesh(
+          new THREE.SphereGeometry(0.012, 8, 8),
+          champagneGoldMetalMat
+        );
+        sideGoldPip.position.set(side * 0.068, 0.062, 0.097);
+        tiaraGroup.add(sideGoldPip);
+      });
+
+      cinemaHeadGroup.add(tiaraGroup);
+    } else if (type === 'female_3') {
+      // 6) female_3: Rose Pink Silk Premiere Gown + Shoulder Shawl + Waist Gold Ribbon Belt + Pearl Pendant Necklace
+      // Draped Soft Blush-Rose Silk Shoulder Shawl / Capelet
+      const shawlCollar = new THREE.Mesh(
+        new THREE.TorusGeometry(0.168, 0.042, 12, 26),
+        trimMat
+      );
+      shawlCollar.rotation.x = Math.PI / 2 + 0.12;
+      shawlCollar.scale.set(1.16, 0.92, 1.0);
+      shawlCollar.position.set(0, 0.388, 0.014);
+      shawlCollar.castShadow = true;
+      cinemaTorsoGroup.add(shawlCollar);
+
+      // Soft shawl drape caps over upper arms so arm swings & claps blend seamlessly
+      const shawlCapGeo = new THREE.SphereGeometry(0.072, 14, 12);
+      [leftCinemaUpperArmGroup, rightCinemaUpperArmGroup].forEach((armGrp) => {
+        const shawlCap = new THREE.Mesh(shawlCapGeo, trimMat);
+        shawlCap.scale.set(1.06, 0.92, 1.06);
+        shawlCap.position.set(0, -0.035, 0);
+        shawlCap.castShadow = true;
+        armGrp.add(shawlCap);
+      });
+
+      // 3D Sculpted Gold Ribbon Bow on front waist belt + dainty gold ribbon tails
+      const waistGoldBow = buildClayBowTie(cinemaSpec.bowTieOrSash, true);
+      waistGoldBow.scale.setScalar(0.95);
+      waistGoldBow.position.set(0, 0.128, 0.194);
+      cinemaTorsoGroup.add(waistGoldBow);
+
+      [-1, 1].forEach((side) => {
+        const tail = new THREE.Mesh(
+          new THREE.CapsuleGeometry(0.013, 0.068, 6, 10),
+          champagneGoldMetalMat
+        );
+        tail.scale.set(1.1, 1.0, 0.45);
+        tail.position.set(side * 0.026, 0.072, 0.198);
+        tail.rotation.set(-0.12, 0, side * -0.26);
+        cinemaTorsoGroup.add(tail);
+      });
+
+      // Gold Chain + Luminous Pearl Pendant Necklace
+      const chainArc = new THREE.Mesh(
+        new THREE.TorusGeometry(0.098, 0.0065, 8, 22),
+        champagneGoldMetalMat
+      );
+      chainArc.rotation.x = Math.PI / 2 + 0.24;
+      chainArc.position.set(0, 0.452, 0.032);
+      cinemaTorsoGroup.add(chainArc);
+
+      const pendantBail = new THREE.Mesh(
+        new THREE.SphereGeometry(0.01, 8, 8),
+        champagneGoldMetalMat
+      );
+      pendantBail.position.set(0, 0.438, 0.136);
+      cinemaTorsoGroup.add(pendantBail);
+
+      const pearlPendant = new THREE.Mesh(
+        new THREE.SphereGeometry(0.021, 12, 10),
+        pearlLustreMat
+      );
+      pearlPendant.scale.set(0.94, 1.16, 0.94);
+      pearlPendant.position.set(0, 0.418, 0.144);
+      cinemaTorsoGroup.add(pearlPendant);
+    }
+  }
+
+  let activeOutfitTheme: AvatarOutfitTheme = 'default';
+
+  const setOutfitTheme = (nextTheme: AvatarOutfitTheme) => {
+    activeOutfitTheme = nextTheme;
+    const isWinter = nextTheme === 'winter';
+    const isCinema = nextTheme === 'cinema';
+
+    // 1) Toggle seasonal / premiere mesh layers cleanly
+    defaultOutfitDetailsGroup.visible = !isCinema;
+
+    winterTorsoGroup.visible = isWinter;
+    winterHeadGroup.visible = isWinter;
+    leftWinterCuff.visible = isWinter;
+    rightWinterCuff.visible = isWinter;
+
+    cinemaTorsoGroup.visible = isCinema;
+    cinemaHeadGroup.visible = isCinema;
+    leftCinemaUpperArmGroup.visible = isCinema;
+    rightCinemaUpperArmGroup.visible = isCinema;
+    leftCinemaCuffGroup.visible = isCinema;
+    rightCinemaCuffGroup.visible = isCinema;
+
+    // 2) Update base garment PBR materials (restores 100% original clay palette when !isCinema)
+    if (isCinema) {
+      topMat.color.setHex(cinemaSpec.top);
+      topMat.roughness = cinemaSpec.topRoughness;
+      topMat.metalness = cinemaSpec.topMetalness;
+
+      sleeveMat.color.setHex(cinemaSpec.sleeves);
+      sleeveMat.roughness = cinemaSpec.sleeveRoughness;
+      sleeveMat.metalness = cinemaSpec.sleeveMetalness;
+
+      pantsMat.color.setHex(cinemaSpec.pants);
+      pantsMat.roughness = cinemaSpec.pantsRoughness;
+      pantsMat.metalness = 0.0;
+
+      shoeMat.color.setHex(cinemaSpec.shoes);
+      shoeMat.roughness = cinemaSpec.shoeRoughness;
+      shoeMat.metalness = cinemaSpec.shoeMetalness;
+
+      accentMat.color.setHex(cinemaSpec.accent);
+      pelvisMesh.material = cinemaSpec.kind === 'gown' ? topMat : pantsMat;
+    } else {
+      topMat.color.setHex(spec.top);
+      topMat.roughness = 0.82;
+      topMat.metalness = 0.0;
+
+      sleeveMat.color.setHex(spec.sleeves);
+      sleeveMat.roughness = 0.82;
+      sleeveMat.metalness = 0.0;
+
+      collarMat.color.setHex(spec.collar);
+      collarMat.roughness = 0.84;
+      collarMat.metalness = 0.0;
+
+      pantsMat.color.setHex(spec.pants);
+      pantsMat.roughness = 0.82;
+      pantsMat.metalness = 0.0;
+
+      shoeMat.color.setHex(spec.shoes);
+      shoeMat.roughness = 0.72;
+      shoeMat.metalness = 0.0;
+
+      accentMat.color.setHex(spec.accent);
+      pelvisMesh.material = spec.outfitKind === 'lavenderDress' ? topMat : pantsMat;
+    }
+  };
+
+  const setWinterTheme = (enabled: boolean) => {
+    if (enabled) {
+      setOutfitTheme('winter');
+    } else if (activeOutfitTheme === 'winter') {
+      setOutfitTheme('default');
+    }
+  };
+
+  setOutfitTheme(resolvedInitialTheme);
 
   // ========================================================
   // Pre-Allocated Micro 3D Pastel Particle Pool (Clap Sparkles/Rings & Jump Confetti)
@@ -2026,14 +2802,62 @@ export function createProceduralAvatar(
     group.rotation.y = currentAngle;
   };
 
+  const dispose = () => {
+    const disposedGeos = new Set<THREE.BufferGeometry>();
+    const disposedMats = new Set<THREE.Material>();
+    const disposedTexs = new Set<THREE.Texture>();
+
+    group.traverse((obj) => {
+      if (obj.userData?.isNameTag) return;
+      const meshOrSprite = obj as THREE.Mesh | THREE.Sprite;
+      if (meshOrSprite.geometry && !disposedGeos.has(meshOrSprite.geometry)) {
+        disposedGeos.add(meshOrSprite.geometry);
+        meshOrSprite.geometry.dispose();
+      }
+      const rawMat = (meshOrSprite as THREE.Mesh).material;
+      if (rawMat) {
+        const mats = Array.isArray(rawMat) ? rawMat : [rawMat];
+        for (const m of mats) {
+          if (!m || disposedMats.has(m)) continue;
+          disposedMats.add(m);
+          const texMap = (m as THREE.MeshStandardMaterial | THREE.SpriteMaterial).map;
+          if (texMap && texMap !== cachedShadowBlobTexture && !disposedTexs.has(texMap)) {
+            disposedTexs.add(texMap);
+            texMap.dispose();
+          }
+          m.dispose();
+        }
+      }
+    });
+  };
+
   return {
     group,
     update,
     lookAtAngle,
     triggerEmote,
     setWinterTheme,
+    setOutfitTheme,
+    dispose,
     type,
   };
+}
+
+/**
+ * Disposes a 3D billboard name tag sprite's geometry, CanvasTexture, and SpriteMaterial cleanly
+ */
+export function disposeNameTagSprite(sprite?: THREE.Sprite | null): void {
+  if (!sprite) return;
+  if (sprite.geometry) {
+    sprite.geometry.dispose();
+  }
+  const mat = sprite.material as THREE.SpriteMaterial | undefined;
+  if (mat) {
+    if (mat.map) {
+      mat.map.dispose();
+    }
+    mat.dispose();
+  }
 }
 
 /**
@@ -2095,6 +2919,7 @@ export function createNameTagSprite(name: string): THREE.Sprite {
   });
 
   const sprite = new THREE.Sprite(spriteMat);
+  sprite.userData.isNameTag = true;
   sprite.position.set(0, 1.9, 0);
   sprite.scale.set(1.52, 0.36, 1);
   sprite.renderOrder = 9;

@@ -23,9 +23,24 @@ export function getMultiplayerSessionId(): string {
   }
   return getSupabaseMultiplayerSessionId();
 }
-import { AvatarType, normalizeAvatarType, PollStation, Candidate, PollChannelData, normalizeResultVisibility } from '../types';
+import {
+  AvatarType,
+  normalizeAvatarType,
+  PollStation,
+  Candidate,
+  PollChannelData,
+  normalizeResultVisibility,
+  parsePollThemeAndDescription,
+  encodePollDescriptionWithTheme,
+} from '../types';
 import {
   PRESET_POLLS,
+  FEATURED_CINEMA_POLL_ID,
+  FEATURED_CINEMA_DEFAULT_ADMIN_PIN,
+  buildDefaultFeaturedCinemaPoll,
+  hydrateFeaturedCinemaPollDefaults,
+  prioritizeFeaturedCinemaPollFirst,
+  isFeaturedCinemaPollDeletedLocally,
   getAllPolls,
   savePoll,
   getClosedPollOverrides,
@@ -36,6 +51,7 @@ import {
   isPollPermanent,
   isRemovedOfficialPoll,
 } from '../data/presetPolls';
+import { getLocalCandidatePoster } from '../utils/candidateImage';
 
 const STORAGE_KEY_VOTED_PREFIX = 'vps_user_voted_';
 const OWNED_POLLS_STORAGE_KEY = 'voteverse_owned_polls';
@@ -326,7 +342,9 @@ export async function ensurePollAndOptionsExist(poll: PollStation): Promise<void
           {
             id: targetPoll.id,
             title: targetPoll.title,
-            description: targetPoll.description || '',
+            description: presetSource
+              ? targetPoll.description || ''
+              : encodePollDescriptionWithTheme(targetPoll.description, targetPoll.theme),
             category: targetPoll.category || 'public',
             max_voters: targetPoll.maxVoters || 100,
             duration_hours: Math.max(1, Math.round(targetPoll.durationHours || 720)),
@@ -433,6 +451,94 @@ export async function ensurePresetPollsSeeded(): Promise<void> {
 
       // 2. Verify, repair any contaminated rows, and seed missing canonical options for all 3 official polls
       await repairOfficialPresetOptions(presetIds);
+
+      // 3. Ensure Featured Cinema Poll ('poll-cinema-tolerance') is seeded once if missing (never overwriting user edits or vote_counts)
+      if (!isFeaturedCinemaPollDeletedLocally()) {
+        const { data: existingFeatured } = await supabase
+          .from('polls')
+          .select('id')
+          .eq('id', FEATURED_CINEMA_POLL_ID)
+          .maybeSingle();
+
+        const defaultFeatured = buildDefaultFeaturedCinemaPoll();
+
+        if (!existingFeatured) {
+          const baseFeaturedRow: Record<string, any> = {
+            id: defaultFeatured.id,
+            title: defaultFeatured.title,
+            description: encodePollDescriptionWithTheme(
+              defaultFeatured.description,
+              defaultFeatured.theme
+            ),
+            category: defaultFeatured.category || 'public',
+            max_voters: defaultFeatured.maxVoters || 100,
+            duration_hours: Math.max(1, Math.round(defaultFeatured.durationHours || 72)),
+            expires_at: defaultFeatured.expiresAt
+              ? new Date(defaultFeatured.expiresAt).toISOString()
+              : null,
+            created_at: new Date().toISOString(),
+          };
+
+          let featErr = (
+            await supabase.from('polls').upsert(
+              [
+                {
+                  ...baseFeaturedRow,
+                  result_visibility: 'realtime',
+                  admin_pin: FEATURED_CINEMA_DEFAULT_ADMIN_PIN,
+                },
+              ],
+              { onConflict: 'id', ignoreDuplicates: true }
+            )
+          ).error;
+
+          if (
+            featErr &&
+            (featErr.code === '42703' ||
+              featErr.code === 'PGRST204' ||
+              (featErr.message || '').includes('admin_pin') ||
+              (featErr.message || '').includes('result_visibility'))
+          ) {
+            featErr = (
+              await supabase.from('polls').upsert(
+                [
+                  {
+                    ...baseFeaturedRow,
+                    result_visibility: 'realtime',
+                  },
+                ],
+                { onConflict: 'id', ignoreDuplicates: true }
+              )
+            ).error;
+            if (featErr) {
+              await supabase
+                .from('polls')
+                .upsert([baseFeaturedRow], { onConflict: 'id', ignoreDuplicates: true });
+            }
+          }
+        }
+
+        const { data: existingFeaturedOpts } = await supabase
+          .from('poll_options')
+          .select('id')
+          .eq('poll_id', FEATURED_CINEMA_POLL_ID);
+
+        if (!existingFeaturedOpts || existingFeaturedOpts.length === 0) {
+          const featuredOptRows = defaultFeatured.candidates.map((c, idx) => ({
+            id: c.id,
+            poll_id: defaultFeatured.id,
+            symbol_number: c.symbolNumber || idx + 1,
+            sort_order: c.symbolNumber || idx + 1,
+            party: c.party,
+            title: c.title,
+            subtitle: formatDbOptionSubtitle(c.party, c.subtitle, c.symbolNumber || idx + 1),
+            badge_color: c.badgeColor,
+            accent_bg: c.accentBg,
+            vote_count: 0,
+          }));
+          await upsertPollOptionsSafe(featuredOptRows, { ignoreDuplicates: true });
+        }
+      }
     } catch (err) {
       console.warn('[ensurePresetPollsSeeded warning]', err);
     } finally {
@@ -462,11 +568,23 @@ export async function fetchVoteversePolls(): Promise<PollStation[]> {
     let pollsData: any[] | null = null;
     let pollsError: any = null;
 
-    const fullColsRes = await supabase
+    const withPinRes = await supabase
       .from('polls')
-      .select('id, title, description, category, max_voters, duration_hours, expires_at, created_at, owner_id, access_code, result_visibility')
+      .select('id, title, description, category, max_voters, duration_hours, expires_at, created_at, owner_id, access_code, admin_pin, result_visibility')
       .neq('category', 'private')
       .order('created_at', { ascending: false });
+
+    const fullColsRes =
+      withPinRes.error &&
+      (withPinRes.error.code === '42703' ||
+        withPinRes.error.code === 'PGRST204' ||
+        (withPinRes.error.message || '').includes('admin_pin'))
+        ? await supabase
+            .from('polls')
+            .select('id, title, description, category, max_voters, duration_hours, expires_at, created_at, owner_id, access_code, result_visibility')
+            .neq('category', 'private')
+            .order('created_at', { ascending: false })
+        : withPinRes;
 
     if (
       fullColsRes.error &&
@@ -598,16 +716,22 @@ export async function fetchVoteversePolls(): Promise<PollStation[]> {
               const localCand = localCandById.get(c.id);
               return {
                 ...c,
-                imageUrl: c.imageUrl || localCand?.imageUrl,
+                imageUrl: c.imageUrl || getLocalCandidatePoster(c.id) || localCand?.imageUrl,
                 imageCrop: c.imageCrop || localCand?.imageCrop,
               };
             })
           : localMatch?.candidates || [];
 
-      return {
+      const { theme, cleanDescription } = parsePollThemeAndDescription(
+        row.description,
+        row.theme ?? localMatch?.theme
+      );
+
+      const station: PollStation = {
         id: pollIdStr,
         title: row.title,
-        description: row.description || '',
+        description: cleanDescription,
+        theme,
         category: row.category || 'public',
         maxVoters: Number(row.max_voters) || 100,
         createdAt: row.created_at ? row.created_at.split('T')[0] : '2026-11-11',
@@ -619,15 +743,38 @@ export async function fetchVoteversePolls(): Promise<PollStation[]> {
           row.result_visibility ?? localMatch?.resultVisibility
         ),
         ownerId: row.owner_id ? String(row.owner_id) : localMatch?.ownerId,
-        adminPin: localMatch?.adminPin,
+        adminPin: row.admin_pin
+          ? String(row.admin_pin)
+          : localMatch?.adminPin ||
+            (pollIdStr === FEATURED_CINEMA_POLL_ID ? FEATURED_CINEMA_DEFAULT_ADMIN_PIN : undefined),
         accessCode: row.access_code ? String(row.access_code) : localMatch?.accessCode,
         candidates: mergedCustomCandidates,
       };
+      return hydrateFeaturedCinemaPollDefaults(station);
     });
 
     // Merge: ensure standard official preset polls + local custom private polls are preserved with DB option counts
     const remoteIds = new Set(remotePolls.map((p) => p.id));
     const merged = [...remotePolls];
+
+    // If featured cinema poll was not in public remotePolls, check if it was made private in DB; otherwise keep fallback if not deleted
+    if (!remoteIds.has(FEATURED_CINEMA_POLL_ID) && !isFeaturedCinemaPollDeletedLocally()) {
+      const { data: featuredCheck } = await supabase
+        .from('polls')
+        .select('id, category')
+        .eq('id', FEATURED_CINEMA_POLL_ID)
+        .maybeSingle();
+
+      if (!featuredCheck) {
+        const localFeatured =
+          localPollsById.get(FEATURED_CINEMA_POLL_ID) || buildDefaultFeaturedCinemaPoll();
+        if (localFeatured.category !== 'private') {
+          merged.unshift(hydrateFeaturedCinemaPollDefaults(localFeatured));
+          remoteIds.add(FEATURED_CINEMA_POLL_ID);
+        }
+      }
+    }
+
     PRESET_POLLS.forEach((preset) => {
       if (!remoteIds.has(preset.id)) {
         const permanent = isPollPermanent(preset);
@@ -644,17 +791,19 @@ export async function fetchVoteversePolls(): Promise<PollStation[]> {
       .forEach((priv) => {
         const dbCands = optionsMap[priv.id];
         const overrideClosedAt = closedOverrides[priv.id];
-        merged.push({
-          ...priv,
-          expiresAt: overrideClosedAt || priv.expiresAt,
-          candidates: dbCands && dbCands.length > 0 ? dbCands : priv.candidates,
-        });
+        merged.push(
+          hydrateFeaturedCinemaPollDefaults({
+            ...priv,
+            expiresAt: overrideClosedAt || priv.expiresAt,
+            candidates: dbCands && dbCands.length > 0 ? dbCands : priv.candidates,
+          })
+        );
       });
 
-    return merged.filter((p) => !isRemovedOfficialPoll(p));
+    return prioritizeFeaturedCinemaPollFirst(merged.filter((p) => !isRemovedOfficialPoll(p)));
   } catch (err) {
     console.warn('[Voteverse fetchPolls error, using local fallback]', err);
-    return localPolls.filter((p) => !isRemovedOfficialPoll(p));
+    return prioritizeFeaturedCinemaPollFirst(localPolls.filter((p) => !isRemovedOfficialPoll(p)));
   }
 }
 
@@ -706,18 +855,23 @@ function mapDbPollRowToStation(row: any, optionRows: any[]): PollStation {
             ? opt.image_url.trim()
             : typeof opt.imageUrl === 'string' && opt.imageUrl.trim()
             ? opt.imageUrl.trim()
-            : localCandMatch?.imageUrl,
+            : getLocalCandidatePoster(String(opt.id)) || localCandMatch?.imageUrl,
         imageCrop: localCandMatch?.imageCrop,
       };
     })
     .sort((a, b) => a.symbolNumber - b.symbolNumber);
 
   const isOfficial = row.category === 'official';
+  const { theme, cleanDescription } = parsePollThemeAndDescription(
+    row.description,
+    row.theme ?? localMatch?.theme
+  );
 
-  return {
+  return hydrateFeaturedCinemaPollDefaults({
     id: pollIdStr,
     title: row.title,
-    description: row.description || '',
+    description: cleanDescription,
+    theme,
     category: row.category || 'public',
     maxVoters: Number(row.max_voters) || 100,
     createdAt: row.created_at ? row.created_at.split('T')[0] : '2026-11-11',
@@ -729,19 +883,25 @@ function mapDbPollRowToStation(row: any, optionRows: any[]): PollStation {
       row.result_visibility ?? localMatch?.resultVisibility
     ),
     ownerId: row.owner_id ? String(row.owner_id) : localMatch?.ownerId,
-    adminPin: row.admin_pin ? String(row.admin_pin) : localMatch?.adminPin,
+    adminPin: row.admin_pin
+      ? String(row.admin_pin)
+      : localMatch?.adminPin ||
+        (pollIdStr === FEATURED_CINEMA_POLL_ID ? FEATURED_CINEMA_DEFAULT_ADMIN_PIN : undefined),
     accessCode: row.access_code ? String(row.access_code) : localMatch?.accessCode,
     candidates: candidates.length > 0 ? candidates : localMatch?.candidates || [],
-  };
+  });
 }
 
 /**
- * Fetches a single poll (public OR private) by ID from Supabase for cross-device ?poll=ID share links
+ * Fetches a single poll (public, official, OR private) by ID from DB for ?poll=ID invite links.
+ * Returns null if the poll does not exist or has been deleted.
  */
-export async function fetchPollByIdFromDB(pollId: string): Promise<PollStation | null> {
-  if (!pollId || isRemovedOfficialPoll({ id: pollId })) return null;
-  const presetMatch = PRESET_POLLS.find((p) => p.id === pollId);
-  const localMatch = getAllPolls().find((p) => p.id === pollId);
+export async function fetchPollById(pollId: string): Promise<PollStation | null> {
+  const trimmed = (pollId || '').trim();
+  if (!trimmed || isRemovedOfficialPoll({ id: trimmed })) return null;
+
+  const presetMatch = PRESET_POLLS.find((p) => p.id === trimmed);
+  const localMatch = getAllPolls().find((p) => p.id === trimmed && !isRemovedOfficialPoll(p));
 
   if (!isSupabaseConfigured || !supabase) {
     return presetMatch || localMatch || null;
@@ -751,25 +911,92 @@ export async function fetchPollByIdFromDB(pollId: string): Promise<PollStation |
     const { data: pollRow, error } = await supabase
       .from('polls')
       .select('*')
-      .eq('id', pollId)
+      .eq('id', trimmed)
       .maybeSingle();
 
-    if (error || !pollRow || isRemovedOfficialPoll({ id: String(pollRow.id), title: pollRow.title })) {
+    if (error) {
+      console.warn('[fetchPollById query warning]', error.message);
       return presetMatch || localMatch || null;
+    }
+
+    if (!pollRow) {
+      // Official preset poll may not be seeded yet; still merge any live option rows
+      if (presetMatch) {
+        const { data: optionRows } = await supabase
+          .from('poll_options')
+          .select('*')
+          .eq('poll_id', trimmed)
+          .order('symbol_number', { ascending: true });
+        const permanent = isPollPermanent(presetMatch);
+        return {
+          ...presetMatch,
+          isPermanent: permanent,
+          expiresAt: permanent ? undefined : presetMatch.expiresAt,
+          resultVisibility: 'realtime',
+          candidates: mergeOfficialPresetCandidates(presetMatch, optionRows || []),
+        };
+      }
+
+      // Featured cinema poll opened directly via ?poll=poll-cinema-tolerance before initial seed
+      if (trimmed === FEATURED_CINEMA_POLL_ID && !isFeaturedCinemaPollDeletedLocally()) {
+        const defaultFeatured = buildDefaultFeaturedCinemaPoll();
+        const seedSource: PollStation = {
+          ...defaultFeatured,
+          // Omit procedural data URLs from initial seed payload for fast DB insertion
+          candidates: defaultFeatured.candidates.map(({ imageUrl: _img, ...rest }) => rest),
+        };
+        await ensurePollAndOptionsExist(seedSource);
+        const { data: optionRows } = await supabase
+          .from('poll_options')
+          .select('*')
+          .eq('poll_id', trimmed)
+          .order('symbol_number', { ascending: true });
+        if (optionRows && optionRows.length > 0) {
+          return mapDbPollRowToStation(
+            {
+              id: defaultFeatured.id,
+              title: defaultFeatured.title,
+              description: encodePollDescriptionWithTheme(
+                defaultFeatured.description,
+                defaultFeatured.theme
+              ),
+              category: defaultFeatured.category,
+              max_voters: defaultFeatured.maxVoters,
+              duration_hours: defaultFeatured.durationHours,
+              expires_at: defaultFeatured.expiresAt
+                ? new Date(defaultFeatured.expiresAt).toISOString()
+                : null,
+              admin_pin: FEATURED_CINEMA_DEFAULT_ADMIN_PIN,
+              result_visibility: 'realtime',
+            },
+            optionRows
+          );
+        }
+        return hydrateFeaturedCinemaPollDefaults(defaultFeatured);
+      }
+
+      // Authoritatively absent / deleted custom poll
+      return null;
+    }
+
+    if (isRemovedOfficialPoll({ id: String(pollRow.id), title: pollRow.title })) {
+      return null;
     }
 
     const { data: optionRows } = await supabase
       .from('poll_options')
       .select('*')
-      .eq('poll_id', pollId)
+      .eq('poll_id', trimmed)
       .order('symbol_number', { ascending: true });
 
     return mapDbPollRowToStation(pollRow, optionRows || []);
   } catch (err) {
-    console.warn('[fetchPollByIdFromDB error]', err);
+    console.warn('[fetchPollById error]', err);
     return presetMatch || localMatch || null;
   }
 }
+
+export const fetchPollByIdFromDB = fetchPollById;
 
 /**
  * Finds a private poll across devices by 4-digit access code (or exact poll ID)
@@ -871,8 +1098,15 @@ export async function createVoteversePoll(pollData: PollStation): Promise<{ succ
   // Best-effort anonymous auth (do not block creation if anonymous auth is delayed/disabled)
   const authUserId = await ensureAnonymousAuth();
   const resolvedOwnerId = pollData.ownerId || authUserId || getVoterUUID();
+  const { theme: resolvedTheme, cleanDescription } = parsePollThemeAndDescription(
+    pollData.description,
+    pollData.theme
+  );
+  const dbEncodedDescription = encodePollDescriptionWithTheme(cleanDescription, resolvedTheme);
   const pollWithOwner: PollStation = {
     ...pollData,
+    theme: resolvedTheme,
+    description: cleanDescription,
     ownerId: resolvedOwnerId,
   };
 
@@ -894,7 +1128,7 @@ export async function createVoteversePoll(pollData: PollStation): Promise<{ succ
   const p_poll_payload: Record<string, any> = {
     id: pollWithOwner.id,
     title: pollWithOwner.title,
-    description: pollWithOwner.description,
+    description: dbEncodedDescription,
     category: pollWithOwner.category || 'public',
     max_voters: pollWithOwner.maxVoters,
     duration_hours: Math.max(1, Math.round(pollWithOwner.durationHours || 24)),
@@ -938,7 +1172,7 @@ export async function createVoteversePoll(pollData: PollStation): Promise<{ succ
       const baseRow: Record<string, any> = {
         id: pollWithOwner.id,
         title: pollWithOwner.title,
-        description: pollWithOwner.description,
+        description: dbEncodedDescription,
         category: pollWithOwner.category,
         max_voters: pollWithOwner.maxVoters,
         duration_hours: Math.max(1, Math.round(pollWithOwner.durationHours || 24)),
@@ -1707,6 +1941,7 @@ export interface MultiplayerRoomHandle {
     nickname?: string,
     avatarType?: AvatarType
   ) => void;
+  syncProfile: (state: PlayerStateInput) => void;
   broadcastVote: (nickname: string, candidateId: string) => void;
   sendEmote: (emoji: string, text: string, emoteId?: EmoteId) => void;
   leave: () => void;
@@ -1755,6 +1990,7 @@ export function joinMultiplayerRoom(
       sendPlayerState: () => {},
       sendMove: () => {},
       updatePresence: () => {},
+      syncProfile: () => {},
       broadcastVote: () => {},
       sendEmote: () => {},
       leave: () => {},
@@ -1982,6 +2218,13 @@ export function joinMultiplayerRoom(
   attachChannel(currentSubChannel);
 
   const sendStateBroadcast = (state: PlayerStateInput) => {
+    if (state.nickname && state.nickname.trim()) {
+      localPlayer.nickname = state.nickname.trim();
+    }
+    if (state.avatarType) {
+      localPlayer.avatarType = normalizeAvatarType(state.avatarType);
+    }
+
     if (!subscribed || !activeChannel) return;
     const x = Number(state.x);
     const z = Number(state.z);
@@ -2003,8 +2246,8 @@ export function joinMultiplayerRoom(
         event: 'player_state',
         payload: {
           userId: localPlayer.userId,
-          nickname: state.nickname || localPlayer.nickname,
-          avatarType: normalizeAvatarType(state.avatarType || localPlayer.avatarType),
+          nickname: localPlayer.nickname,
+          avatarType: normalizeAvatarType(localPlayer.avatarType),
           x,
           z,
           rotY: Number.isFinite(rotY) ? rotY : 0,
@@ -2070,6 +2313,27 @@ export function joinMultiplayerRoom(
         nickname,
         avatarType,
       });
+    },
+    // Immediate profile hot-swap without reconnecting channel: broadcasts player_state + refreshes Presence snapshot once
+    syncProfile: (state: PlayerStateInput) => {
+      sendStateBroadcast(state);
+      if (!subscribed || !activeChannel) return;
+      const safeX = Number.isFinite(Number(state.x)) ? Number(state.x) : -6.5;
+      const safeZ = Number.isFinite(Number(state.z)) ? Number(state.z) : 0.5;
+      const safeRotY = Number.isFinite(Number(state.rotY)) ? Number(state.rotY) : 0;
+      try {
+        activeChannel.track({
+          userId: localPlayer.userId,
+          nickname: localPlayer.nickname,
+          avatarType: normalizeAvatarType(localPlayer.avatarType),
+          x: safeX,
+          z: safeZ,
+          rotY: safeRotY,
+          isMoving: Boolean(state.isMoving),
+        });
+      } catch {
+        // silent fail
+      }
     },
     broadcastVote: (nickname: string, candidateId: string) => {
       if (!subscribed || !activeChannel) return;

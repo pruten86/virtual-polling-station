@@ -3,10 +3,12 @@ import { AvatarType, AVATAR_META, normalizeAvatarType } from '../types';
 import { sounds } from '../sound';
 import { Download, Award, X, Sparkles, BarChart3, Vote, Footprints } from 'lucide-react';
 import { AvatarIllustration } from './AvatarIllustration';
+import type { AvatarOutfitTheme } from '../scene/avatar';
 
 interface CertificateModalProps {
   nickname: string;
   avatarType: AvatarType;
+  outfitTheme?: AvatarOutfitTheme;
   timestamp: string;
   pollTitle?: string;
   onClose: () => void;
@@ -18,6 +20,7 @@ interface CertificateModalProps {
 export const CertificateModal: React.FC<CertificateModalProps> = ({
   nickname,
   avatarType,
+  outfitTheme = 'default',
   timestamp,
   pollTitle,
   onClose,
@@ -28,6 +31,7 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
   const certCardRef = useRef<HTMLDivElement | null>(null);
   const normalizedAvatar = normalizeAvatarType(avatarType);
   const avatarMeta = AVATAR_META[normalizedAvatar];
+  const isCinema = outfitTheme === 'cinema';
 
   // Generate and download high-resolution PNG using HTML Canvas
   const handleDownloadImage = () => {
@@ -88,29 +92,79 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
     ctx.save();
     ctx.beginPath();
     ctx.arc(avCx, avCy, 86, 0, Math.PI * 2);
-    ctx.fillStyle = avatarMeta.bgSoft;
+    ctx.fillStyle = isCinema ? '#331824' : avatarMeta.bgSoft;
     ctx.fill();
     ctx.lineWidth = 6;
-    ctx.strokeStyle = '#d6c3a5';
+    ctx.strokeStyle = isCinema ? '#d4af37' : '#d6c3a5';
     ctx.stroke();
     ctx.clip();
 
     // Mini shoulders/top
-    ctx.fillStyle = normalizedAvatar === 'female_2' ? '#FFFDF8' : avatarMeta.topColor;
-    ctx.beginPath();
-    ctx.arc(avCx, avCy + 82, 62, Math.PI, 0);
-    ctx.fill();
-    if (normalizedAvatar === 'female_2') {
-      ctx.fillStyle = avatarMeta.topColor;
-      ctx.fillRect(avCx - 30, avCy + 28, 60, 62);
-    } else if (normalizedAvatar === 'male_3') {
-      ctx.fillStyle = '#FAF3E7';
+    if (isCinema) {
+      const cinemaTopMap: Record<AvatarType, string> = {
+        male_1: '#181A22',
+        male_2: '#F7F2E7',
+        male_3: '#1E396D',
+        female_1: '#F1CF82',
+        female_2: '#15855E',
+        female_3: '#E87896',
+      };
+      ctx.fillStyle = cinemaTopMap[normalizedAvatar];
       ctx.beginPath();
-      ctx.moveTo(avCx - 16, avCy + 26);
-      ctx.lineTo(avCx, avCy + 64);
-      ctx.lineTo(avCx + 16, avCy + 26);
-      ctx.closePath();
+      ctx.arc(avCx, avCy + 82, 62, Math.PI, 0);
       ctx.fill();
+
+      if (
+        normalizedAvatar === 'male_1' ||
+        normalizedAvatar === 'male_2' ||
+        normalizedAvatar === 'male_3'
+      ) {
+        // White tuxedo shirt V-bib
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.moveTo(avCx - 18, avCy + 24);
+        ctx.lineTo(avCx, avCy + 68);
+        ctx.lineTo(avCx + 18, avCy + 24);
+        ctx.closePath();
+        ctx.fill();
+
+        // Bow tie
+        ctx.fillStyle =
+          normalizedAvatar === 'male_1'
+            ? '#E0243C'
+            : normalizedAvatar === 'male_2'
+            ? '#181922'
+            : '#F0C862';
+        ctx.beginPath();
+        ctx.moveTo(avCx - 14, avCy + 26);
+        ctx.lineTo(avCx, avCy + 33);
+        ctx.lineTo(avCx - 14, avCy + 40);
+        ctx.closePath();
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(avCx + 14, avCy + 26);
+        ctx.lineTo(avCx, avCy + 33);
+        ctx.lineTo(avCx + 14, avCy + 40);
+        ctx.closePath();
+        ctx.fill();
+      }
+    } else {
+      ctx.fillStyle = normalizedAvatar === 'female_2' ? '#FFFDF8' : avatarMeta.topColor;
+      ctx.beginPath();
+      ctx.arc(avCx, avCy + 82, 62, Math.PI, 0);
+      ctx.fill();
+      if (normalizedAvatar === 'female_2') {
+        ctx.fillStyle = avatarMeta.topColor;
+        ctx.fillRect(avCx - 30, avCy + 28, 60, 62);
+      } else if (normalizedAvatar === 'male_3') {
+        ctx.fillStyle = '#FAF3E7';
+        ctx.beginPath();
+        ctx.moveTo(avCx - 16, avCy + 26);
+        ctx.lineTo(avCx, avCy + 64);
+        ctx.lineTo(avCx + 16, avCy + 26);
+        ctx.closePath();
+        ctx.fill();
+      }
     }
 
     // Back hair for female styles
@@ -305,7 +359,11 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
               <div className="bg-stone-50/90 border border-stone-200/80 rounded-xl p-3 mb-4 font-sans text-left flex items-center gap-3 sm:gap-4">
                 {/* Avatar Icon (6-variant clay miniature illustration) */}
                 <div className="w-13 h-13 sm:w-15 sm:h-15 rounded-full border-2 border-[#d6c3a5] flex items-center justify-center shrink-0 overflow-hidden shadow-xs">
-                  <AvatarIllustration avatarType={normalizedAvatar} className="w-full h-full" />
+                  <AvatarIllustration
+                    avatarType={normalizedAvatar}
+                    outfitTheme={outfitTheme}
+                    className="w-full h-full"
+                  />
                 </div>
 
                 {/* Info text */}

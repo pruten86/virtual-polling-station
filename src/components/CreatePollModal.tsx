@@ -1,12 +1,14 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { PollStation, Candidate, ResultVisibility } from '../types';
+import { PollStation, Candidate, ResultVisibility, PollTheme } from '../types';
 import { sounds } from '../sound';
 import { checkPoliticalContent } from '../data/presetPolls';
 import { createVoteversePoll, ensureAnonymousAuth } from '../lib/voteverseBackend';
 import { getVoterUUID } from '../lib/supabase';
 import {
   POLL_TEMPLATES,
+  CINEMA_POLL_TEMPLATES,
   PollTemplateId,
+  resolveTemplateChoiceImageUrl,
   getPartySuggestionsForCandidate,
   generateSmartPartyAndSlogan,
 } from '../utils/pollTemplates';
@@ -23,9 +25,17 @@ import {
   BarChart3,
   Lock,
   Camera,
+  ClipboardPaste,
+  Upload,
+  Check,
   X,
+  Film,
+  Building2,
 } from 'lucide-react';
-import { compressImageFileToDataUrl } from '../utils/candidateImage';
+import {
+  compressImageFileToDataUrl,
+  extractImageFileFromDataTransfer,
+} from '../utils/candidateImage';
 
 export const DURATION_OPTIONS = [
   { group: 'short', hours: 1 / 60, label: '1분', display: '1분 후 마감 (테스트용)' },
@@ -384,6 +394,228 @@ export const ResultVisibilitySelector: React.FC<ResultVisibilitySelectorProps> =
   );
 };
 
+export interface CandidatePosterInputProps {
+  imageUrl?: string;
+  pollTheme: PollTheme;
+  candidateIndex: number;
+  onImageChange: (dataUrl: string | undefined) => void;
+  onError?: (message: string) => void;
+}
+
+export const CandidatePosterInput: React.FC<CandidatePosterInputProps> = ({
+  imageUrl,
+  pollTheme,
+  candidateIndex,
+  onImageChange,
+  onError,
+}) => {
+  const [isDraggingOver, setIsDraggingOver] = useState(false);
+  const [isPasteArmed, setIsPasteArmed] = useState(false);
+  const [justAttachedLabel, setJustAttachedLabel] = useState<string | null>(null);
+  const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  const isCinema = pollTheme === 'cinema';
+
+  const processImageFile = async (file: File, sourceLabel: string) => {
+    try {
+      const compressed = isCinema
+        ? await compressImageFileToDataUrl(file, 320, 0.78, 480)
+        : await compressImageFileToDataUrl(file, 240, 0.72);
+      sounds.playClick();
+      onImageChange(compressed);
+      setJustAttachedLabel(sourceLabel);
+      window.setTimeout(() => {
+        setJustAttachedLabel((prev) => (prev === sourceLabel ? null : prev));
+      }, 2000);
+    } catch (err: any) {
+      onError?.(err?.message || '이미지를 처리하는 중 오류가 발생했습니다.');
+    }
+  };
+
+  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await processImageFile(file, '첨부됨');
+  };
+
+  const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingOver(false);
+    const file = extractImageFileFromDataTransfer(e.dataTransfer);
+    if (!file) {
+      onError?.('이미지 파일(.webp, .jpg, .png 등)만 드래그하여 첨부할 수 있습니다.');
+      return;
+    }
+    await processImageFile(file, '드래그 완료');
+  };
+
+  const handlePaste = async (e: React.ClipboardEvent<HTMLDivElement>) => {
+    const file = extractImageFileFromDataTransfer(e.clipboardData);
+    if (!file) {
+      onError?.('클립보드에 복사된 이미지가 없습니다. 웹 이미지를 우클릭 → [이미지 복사] 후 Ctrl+V를 눌러주세요.');
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    await processImageFile(file, '붙여넣기 완료');
+  };
+
+  return (
+    <div
+      onDragOver={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!isDraggingOver) setIsDraggingOver(true);
+      }}
+      onDragEnter={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setIsDraggingOver(true);
+      }}
+      onDragLeave={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setIsDraggingOver(false);
+      }}
+      onDrop={handleDrop}
+      className={`flex items-center gap-2.5 p-2 rounded-lg border transition ${
+        isDraggingOver
+          ? 'bg-emerald-950/60 border-emerald-400 ring-2 ring-emerald-400/50'
+          : isPasteArmed
+          ? 'bg-amber-950/35 border-amber-400/80 ring-1 ring-amber-400/40'
+          : isCinema
+          ? 'bg-slate-950/75 border-slate-700/80 hover:border-amber-500/45'
+          : 'bg-slate-950/65 border-slate-700/75 hover:border-slate-600'
+      }`}
+    >
+      {/* Interactive Poster Box: Click to arm Ctrl+V, or Drag & Drop directly */}
+      <div
+        tabIndex={0}
+        role="button"
+        data-poster-paste-zone="true"
+        aria-label={`후보 ${candidateIndex + 1} 포스터 붙여넣기 및 드롭 영역`}
+        onFocus={() => setIsPasteArmed(true)}
+        onBlur={() => setIsPasteArmed(false)}
+        onPaste={handlePaste}
+        onClick={(e) => {
+          e.currentTarget.focus();
+        }}
+        title="클릭 후 Ctrl+V(Cmd+V)로 복사한 이미지를 바로 붙여넣거나 파일을 드래그하세요"
+        className={`relative overflow-hidden shrink-0 flex flex-col items-center justify-center text-center select-none transition cursor-pointer focus:outline-none ${
+          isCinema ? 'w-12 h-[72px] rounded-md' : 'w-12 h-12 rounded-lg'
+        } ${
+          imageUrl
+            ? isCinema
+              ? 'border border-amber-400/80 shadow-sm'
+              : 'border border-emerald-400/75'
+            : isPasteArmed
+            ? 'border-2 border-dashed border-amber-400 bg-amber-500/15 text-amber-200'
+            : 'border border-dashed border-slate-600 bg-slate-900/90 text-slate-400 hover:border-amber-400/60 hover:text-slate-200'
+        }`}
+      >
+        {imageUrl ? (
+          <>
+            <img
+              src={imageUrl}
+              alt={`후보 ${candidateIndex + 1} 포스터 미리보기`}
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover"
+            />
+            {isPasteArmed && (
+              <div className="absolute inset-x-0 bottom-0 bg-amber-500/90 text-slate-950 text-[8.5px] font-extrabold py-0.5 leading-none">
+                Ctrl+V 교체
+              </div>
+            )}
+          </>
+        ) : (
+          <div className="px-1 flex flex-col items-center gap-0.5">
+            {isPasteArmed ? (
+              <>
+                <ClipboardPaste className="w-3.5 h-3.5 text-amber-300" />
+                <span className="text-[8.5px] font-extrabold leading-tight text-amber-200">
+                  Ctrl+V
+                </span>
+              </>
+            ) : (
+              <>
+                <Camera className="w-3.5 h-3.5 opacity-80" />
+                <span className="text-[8.5px] font-bold leading-tight">
+                  {isCinema ? '2:3 포스터' : '사진'}
+                </span>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Instructions + Quick Buttons */}
+      <div className="flex-1 min-w-0 space-y-1">
+        <div className="flex items-center justify-between gap-1.5 flex-wrap">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[10px] font-bold transition cursor-pointer whitespace-nowrap ${
+                isCinema
+                  ? 'bg-rose-950/70 hover:bg-rose-900/80 border-amber-400/50 text-amber-200'
+                  : 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-emerald-300'
+              }`}
+            >
+              <Upload className="w-3 h-3 shrink-0" />
+              <span>{imageUrl ? '파일 변경' : isCinema ? '포스터 파일 선택' : '사진 파일 선택'}</span>
+            </button>
+
+            {imageUrl && (
+              <button
+                type="button"
+                onClick={() => {
+                  sounds.playClick();
+                  onImageChange(undefined);
+                }}
+                className="inline-flex items-center gap-0.5 px-2 py-1 rounded-md bg-slate-800/90 hover:bg-rose-950 border border-slate-700 hover:border-rose-500/60 text-slate-300 hover:text-rose-300 text-[10px] font-semibold transition cursor-pointer whitespace-nowrap"
+              >
+                <X className="w-3 h-3 shrink-0" />
+                <span>삭제</span>
+              </button>
+            )}
+
+            {justAttachedLabel && (
+              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-300 whitespace-nowrap">
+                <Check className="w-3 h-3 shrink-0" />
+                <span>{justAttachedLabel}</span>
+              </span>
+            )}
+          </div>
+        </div>
+
+        <p className="text-[10px] text-slate-400 leading-snug">
+          {isDraggingOver ? (
+            <span className="text-emerald-300 font-bold">여기에 놓으면 포스터가 바로 첨부됩니다!</span>
+          ) : isPasteArmed ? (
+            <span className="text-amber-300 font-bold">
+              지금 Ctrl+V (Mac: Cmd+V)를 누르면 복사한 웹 이미지가 바로 들어갑니다!
+            </span>
+          ) : (
+            <span>
+              파일 선택 · 이미지 드래그 · 왼쪽 포스터 칸 클릭 후 <strong className="text-slate-200">Ctrl+V</strong> 붙여넣기
+            </span>
+          )}
+        </p>
+      </div>
+
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".webp,.jpg,.jpeg,.png,image/webp,image/jpeg,image/png,image/*"
+        onChange={handleFileSelect}
+        className="hidden"
+      />
+    </div>
+  );
+};
+
 interface DraftChoice {
   title: string;
   party: string;
@@ -400,6 +632,7 @@ export const CreatePollModal: React.FC<CreatePollModalProps> = ({
   onCreated,
   onPoliticalAlert,
 }) => {
+  const [pollTheme, setPollTheme] = useState<PollTheme>('classic');
   const [activeTemplate, setActiveTemplate] = useState<PollTemplateId | null>(null);
   const [newTitle, setNewTitle] = useState('');
   const [newDesc, setNewDesc] = useState('');
@@ -430,11 +663,20 @@ export const CreatePollModal: React.FC<CreatePollModalProps> = ({
     return checkPoliticalContent(textsToCheck);
   }, [newTitle, newDesc, newChoices]);
 
+  const displayedTemplates = useMemo(
+    () => (pollTheme === 'cinema' ? CINEMA_POLL_TEMPLATES : POLL_TEMPLATES),
+    [pollTheme]
+  );
+
   const handleApplyTemplate = (templateId: PollTemplateId) => {
-    const tpl = POLL_TEMPLATES.find((t) => t.id === templateId);
+    const allTemplates = [...CINEMA_POLL_TEMPLATES, ...POLL_TEMPLATES];
+    const tpl = allTemplates.find((t) => t.id === templateId);
     if (!tpl) return;
     sounds.playClick();
     setActiveTemplate(templateId);
+    if (tpl.theme === 'cinema' || templateId === 'hobby') {
+      setPollTheme('cinema');
+    }
     setNewTitle(tpl.pollTitle);
     setNewDesc(tpl.pollDescription);
     setNewChoices(
@@ -442,6 +684,7 @@ export const CreatePollModal: React.FC<CreatePollModalProps> = ({
         title: c.title,
         party: c.party,
         subtitle: c.subtitle,
+        imageUrl: resolveTemplateChoiceImageUrl(c),
       }))
     );
     setRowVariations({});
@@ -460,7 +703,8 @@ export const CreatePollModal: React.FC<CreatePollModalProps> = ({
           choice.title,
           activeTemplate,
           idx,
-          nextVar
+          nextVar,
+          pollTheme
         );
         return {
           ...choice,
@@ -482,7 +726,8 @@ export const CreatePollModal: React.FC<CreatePollModalProps> = ({
           choice.title,
           activeTemplate,
           idx,
-          v
+          v,
+          pollTheme
         );
         return {
           ...choice,
@@ -506,33 +751,33 @@ export const CreatePollModal: React.FC<CreatePollModalProps> = ({
     setNewChoices(newChoices.filter((_, i) => i !== idx));
   };
 
-  const handleCandidatePhotoUpload = async (
-    idx: number,
-    e: React.ChangeEvent<HTMLInputElement>
-  ) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-
-    try {
-      const compressedDataUrl = await compressImageFileToDataUrl(file, 240, 0.72);
-      sounds.playClick();
-      setNewChoices((prev) =>
-        prev.map((item, i) =>
-          i === idx ? { ...item, imageUrl: compressedDataUrl } : item
-        )
-      );
+  const handleSetCandidatePhoto = (idx: number, dataUrl: string | undefined) => {
+    setNewChoices((prev) =>
+      prev.map((item, i) => (i === idx ? { ...item, imageUrl: dataUrl } : item))
+    );
+    if (dataUrl) {
       setFormError(null);
-    } catch (err: any) {
-      setFormError(err?.message || '사진을 불러오는 중 오류가 발생했습니다.');
     }
   };
 
-  const handleRemoveCandidatePhoto = (idx: number) => {
-    sounds.playClick();
-    setNewChoices((prev) =>
-      prev.map((item, i) => (i === idx ? { ...item, imageUrl: undefined } : item))
-    );
+  const handleRowClipboardImagePaste = async (
+    idx: number,
+    e: React.ClipboardEvent<HTMLDivElement>
+  ) => {
+    const file = extractImageFileFromDataTransfer(e.clipboardData);
+    if (!file) return; // Let normal text paste work inside inputs/textareas
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      const compressed =
+        pollTheme === 'cinema'
+          ? await compressImageFileToDataUrl(file, 320, 0.78, 480)
+          : await compressImageFileToDataUrl(file, 240, 0.72);
+      sounds.playClick();
+      handleSetCandidatePhoto(idx, compressed);
+    } catch (err: any) {
+      setFormError(err?.message || '클립보드 이미지를 불러오는 중 오류가 발생했습니다.');
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -602,7 +847,7 @@ export const CreatePollModal: React.FC<CreatePollModalProps> = ({
 
       const formattedCandidates: Candidate[] = newChoices.map((c, idx) => {
         const cleanTitle = c.title.trim() || `후보 ${idx + 1}`;
-        const smart = generateSmartPartyAndSlogan(cleanTitle, activeTemplate, idx, 0);
+        const smart = generateSmartPartyAndSlogan(cleanTitle, activeTemplate, idx, 0, pollTheme);
         const finalParty = c.party.trim() || smart.party;
         const finalSubtitle = c.subtitle.trim() || smart.slogan;
 
@@ -627,7 +872,10 @@ export const CreatePollModal: React.FC<CreatePollModalProps> = ({
       const createdPoll: PollStation = {
         id: newId,
         title: newTitle.trim(),
-        description: newDesc.trim() || '참여형 자유 투표 안건',
+        description:
+          newDesc.trim() ||
+          (pollTheme === 'cinema' ? '함께 관람할 상영작 선정 투표' : '참여형 자유 투표 안건'),
+        theme: pollTheme,
         category: isPrivateCreate ? 'private' : 'public',
         accessCode: isPrivateCreate ? newPasscode.trim() : undefined,
         adminPin: cleanAdminPin,
@@ -649,6 +897,7 @@ export const CreatePollModal: React.FC<CreatePollModalProps> = ({
       }
 
       // Reset fields cleanly
+      setPollTheme('classic');
       setActiveTemplate(null);
       setNewTitle('');
       setNewDesc('');
@@ -677,22 +926,86 @@ export const CreatePollModal: React.FC<CreatePollModalProps> = ({
       onSubmit={handleSubmit}
       className="bg-slate-800/40 border border-slate-700/60 rounded-xl p-3.5 space-y-3 max-h-[52vh] sm:max-h-[430px] overflow-y-auto"
     >
-      {/* 1-Click 5 Situation Templates Bar */}
-      <div className="bg-slate-900/75 border border-slate-700/80 rounded-xl p-2.5 space-y-2">
+      {/* 0. 3D Polling Station Spatial Theme Switch ('classic' vs 'cinema') */}
+      <div className="bg-slate-900/80 border border-slate-700/80 rounded-xl p-2.5 space-y-2">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-bold text-emerald-300 flex items-center gap-1.5">
+          <span className="text-[11px] font-bold text-amber-200">
+            투표소 3D 공간 테마 선택
+          </span>
+          <span className="text-[10px] font-semibold text-slate-400">
+            {pollTheme === 'cinema'
+              ? '세로 2:3 영화 포스터 · 줄거리 투표용지 적용'
+              : '따뜻한 원목 투표소 · 표준 투표용지 적용'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              sounds.playClick();
+              setPollTheme('classic');
+            }}
+            className={`flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg text-xs font-bold transition cursor-pointer border whitespace-nowrap shrink-0 ${
+              pollTheme === 'classic'
+                ? 'bg-amber-500/20 border-amber-400 text-amber-100 shadow-sm'
+                : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:border-slate-500 hover:text-white'
+            }`}
+          >
+            <Building2 className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+            <span>🏛️ 기본 원목 투표소</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              sounds.playClick();
+              setPollTheme('cinema');
+            }}
+            className={`flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg text-xs font-bold transition cursor-pointer border whitespace-nowrap shrink-0 ${
+              pollTheme === 'cinema'
+                ? 'bg-rose-900/55 border-amber-400 text-amber-200 shadow-sm'
+                : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:border-slate-500 hover:text-white'
+            }`}
+          >
+            <Film className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+            <span>🎬 시네마 영화관 투표소</span>
+          </button>
+        </div>
+      </div>
+
+      {/* 1-Click 5 Situation / Cinema Templates Bar */}
+      <div
+        className={`rounded-xl p-2.5 space-y-2 border ${
+          pollTheme === 'cinema'
+            ? 'bg-slate-950/80 border-amber-500/40'
+            : 'bg-slate-900/75 border-slate-700/80'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span
+            className={`text-[11px] font-bold flex items-center gap-1.5 ${
+              pollTheme === 'cinema' ? 'text-amber-300' : 'text-emerald-300'
+            }`}
+          >
             <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-            <span>1클릭 상황별 템플릿 (바로 채우기)</span>
+            <span>
+              {pollTheme === 'cinema'
+                ? '🎬 시네마 전용 1클릭 템플릿 (바로 채우기)'
+                : '1클릭 상황별 템플릿 (바로 채우기)'}
+            </span>
           </span>
           {activeTemplate && (
             <span className="text-[10px] text-sky-300 font-semibold">
-              선택됨: {POLL_TEMPLATES.find((t) => t.id === activeTemplate)?.label}
+              선택됨:{' '}
+              {[...CINEMA_POLL_TEMPLATES, ...POLL_TEMPLATES].find((t) => t.id === activeTemplate)
+                ?.label || ''}
             </span>
           )}
         </div>
 
         <div className="flex flex-wrap gap-1.5">
-          {POLL_TEMPLATES.map((tpl) => {
+          {displayedTemplates.map((tpl) => {
             const isSelected = activeTemplate === tpl.id;
             return (
               <button
@@ -701,7 +1014,11 @@ export const CreatePollModal: React.FC<CreatePollModalProps> = ({
                 onClick={() => handleApplyTemplate(tpl.id)}
                 className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer border active:scale-95 ${
                   isSelected
-                    ? 'bg-emerald-600 text-white border-emerald-400 shadow-sm shadow-emerald-900/40'
+                    ? pollTheme === 'cinema'
+                      ? 'bg-rose-800 text-amber-100 border-amber-400 shadow-sm'
+                      : 'bg-emerald-600 text-white border-emerald-400 shadow-sm shadow-emerald-900/40'
+                    : pollTheme === 'cinema'
+                    ? 'bg-slate-900/90 hover:bg-rose-950/70 text-amber-100/90 border-amber-500/30 hover:border-amber-400/70'
                     : 'bg-slate-800/90 hover:bg-slate-700 text-slate-200 border-slate-700 hover:border-slate-500'
                 }`}
               >
@@ -727,36 +1044,52 @@ export const CreatePollModal: React.FC<CreatePollModalProps> = ({
 
       <div>
         <label className="block text-[11px] font-bold text-slate-300 mb-1">
-          새 안건 제목 *
+          {pollTheme === 'cinema' ? '시네마 투표 제목 *' : '새 안건 제목 *'}
         </label>
         <input
           type="text"
           required
           value={newTitle}
           onChange={(e) => setNewTitle(e.target.value)}
-          placeholder="예: 금요일 점심 메뉴 대결 또는 위 템플릿을 클릭해보세요!"
+          placeholder={
+            pollTheme === 'cinema'
+              ? '예: 이번 주 금요일 영화 모임 상영작 선정 투표'
+              : '예: 금요일 점심 메뉴 대결 또는 위 템플릿을 클릭해보세요!'
+          }
           className="w-full px-3 py-1.5 bg-slate-900 border border-slate-600 rounded-lg text-white text-xs focus:outline-none focus:border-emerald-500"
         />
       </div>
 
       <div>
         <label className="block text-[11px] font-bold text-slate-300 mb-1">
-          안건 상세 설명
+          {pollTheme === 'cinema' ? '상영 모임 안내 설명' : '안건 상세 설명'}
         </label>
         <input
           type="text"
           value={newDesc}
           onChange={(e) => setNewDesc(e.target.value)}
-          placeholder="예: 우리 팀 모두가 만족할 최고의 선택지를 투표로 정합니다."
+          placeholder={
+            pollTheme === 'cinema'
+              ? '예: 포스터와 줄거리를 살펴보고 가장 함께 보고 싶은 작품에 투표해 주세요.'
+              : '예: 우리 팀 모두가 만족할 최고의 선택지를 투표로 정합니다.'
+          }
           className="w-full px-3 py-1.5 bg-slate-900 border border-slate-600 rounded-lg text-white text-xs focus:outline-none focus:border-emerald-500"
         />
       </div>
 
       {/* Choices (2 to 10) with Intelligent Party & Slogan Auto-Generator */}
-      <div className="bg-slate-900/50 border border-slate-700/70 rounded-xl p-2.5 space-y-2.5">
+      <div
+        className={`rounded-xl p-2.5 space-y-2.5 border ${
+          pollTheme === 'cinema'
+            ? 'bg-slate-950/70 border-amber-500/35'
+            : 'bg-slate-900/50 border-slate-700/70'
+        }`}
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <label className="text-[11px] font-bold text-slate-200">
-            후보 선택지 ({newChoices.length}/10)
+            {pollTheme === 'cinema'
+              ? `🎬 상영 후보작 (${newChoices.length}/10)`
+              : `후보 선택지 (${newChoices.length}/10)`}
           </label>
 
           <div className="flex items-center gap-2 flex-wrap">
@@ -766,7 +1099,11 @@ export const CreatePollModal: React.FC<CreatePollModalProps> = ({
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-200 text-[11px] font-bold transition cursor-pointer active:scale-95"
             >
               <Dices className="w-3.5 h-3.5 text-sky-300" />
-              <span>🎲 전체 정당명·공약 자동 채우기</span>
+              <span>
+                {pollTheme === 'cinema'
+                  ? '🎲 전체 태그·관람포인트 자동 채우기'
+                  : '🎲 전체 정당명·공약 자동 채우기'}
+              </span>
             </button>
 
             {newChoices.length < 10 ? (
@@ -775,7 +1112,8 @@ export const CreatePollModal: React.FC<CreatePollModalProps> = ({
                 onClick={handleAddChoice}
                 className="text-[11px] text-emerald-400 hover:text-emerald-300 flex items-center gap-1 font-semibold cursor-pointer active:scale-95 transition"
               >
-                <Plus className="w-3.5 h-3.5" /> 선택지 추가
+                <Plus className="w-3.5 h-3.5" />{' '}
+                {pollTheme === 'cinema' ? '후보작 추가' : '선택지 추가'}
               </button>
             ) : (
               <span className="text-[10px] text-slate-400 font-medium">최대 10개</span>
@@ -788,17 +1126,29 @@ export const CreatePollModal: React.FC<CreatePollModalProps> = ({
             const suggestions = getPartySuggestionsForCandidate(
               choice.title,
               activeTemplate,
-              idx
+              idx,
+              pollTheme
             );
 
             return (
               <div
                 key={idx}
-                className="bg-slate-900/80 border border-slate-700/75 rounded-xl p-2.5 space-y-2"
+                onPaste={(e) => handleRowClipboardImagePaste(idx, e)}
+                className={`rounded-xl p-2.5 space-y-2 border ${
+                  pollTheme === 'cinema'
+                    ? 'bg-slate-900/90 border-amber-500/25'
+                    : 'bg-slate-900/80 border-slate-700/75'
+                }`}
               >
-                {/* Row 1: Symbol + Candidate Title + Party Input + Auto-recommend + Remove */}
+                {/* Row 1: Symbol + Candidate Title + Party/Director Input + Auto-recommend + Remove */}
                 <div className="flex flex-wrap sm:flex-nowrap gap-1.5 items-center">
-                  <span className="w-6 h-6 rounded-md bg-slate-700 flex items-center justify-center text-[11px] font-extrabold shrink-0 text-white">
+                  <span
+                    className={`w-6 h-6 rounded-md flex items-center justify-center text-[11px] font-extrabold shrink-0 text-white ${
+                      pollTheme === 'cinema'
+                        ? 'bg-rose-900/90 border border-amber-400/50 text-amber-200'
+                        : 'bg-slate-700'
+                    }`}
+                  >
                     {idx + 1}
                   </span>
 
@@ -812,7 +1162,11 @@ export const CreatePollModal: React.FC<CreatePollModalProps> = ({
                         prev.map((item, i) => (i === idx ? { ...item, title: val } : item))
                       );
                     }}
-                    placeholder={`후보 ${idx + 1} 이름 (예: 삼겹살, 금요일 저녁)`}
+                    placeholder={
+                      pollTheme === 'cinema'
+                        ? '영화 제목 (예: 헤어질 결심 (2022))'
+                        : `후보 ${idx + 1} 이름 (예: 삼겹살, 금요일 저녁)`
+                    }
                     className="flex-1 min-w-[140px] px-2.5 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-white text-xs focus:outline-none focus:border-emerald-500"
                   />
 
@@ -825,52 +1179,23 @@ export const CreatePollModal: React.FC<CreatePollModalProps> = ({
                         prev.map((item, i) => (i === idx ? { ...item, party: val } : item))
                       );
                     }}
-                    placeholder="정당명 (비우면 자동생성)"
-                    className="w-32 sm:w-36 px-2.5 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-amber-200 text-xs font-semibold focus:outline-none focus:border-amber-400"
+                    placeholder={
+                      pollTheme === 'cinema'
+                        ? '감독·장르 (예: 박찬욱 감독 · 미스터리 멜로)'
+                        : '정당명 (비우면 자동생성)'
+                    }
+                    className="w-36 sm:w-44 px-2.5 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-amber-200 text-xs font-semibold focus:outline-none focus:border-amber-400"
                   />
 
                   <button
                     type="button"
                     onClick={() => handleAutoFillRow(idx)}
-                    title="후보 이름에 어울리는 정당명·공약 자동 추천"
+                    title="후보 이름에 어울리는 태그·설명 자동 추천"
                     className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-sky-600/30 border border-slate-600 hover:border-sky-400/50 text-sky-300 text-[10px] font-bold transition cursor-pointer shrink-0 active:scale-95"
                   >
                     <Wand2 className="w-3 h-3" />
                     <span>🎲 자동 추천</span>
                   </button>
-
-                  {/* Optional Candidate Photo Upload (240x240 JPEG compressed) */}
-                  {choice.imageUrl ? (
-                    <div className="relative w-8 h-8 rounded-lg overflow-hidden border border-emerald-400/70 shrink-0 group">
-                      <img
-                        src={choice.imageUrl}
-                        alt={`후보 ${idx + 1} 미리보기`}
-                        className="w-full h-full object-cover"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveCandidatePhoto(idx)}
-                        title="첨부 사진 삭제"
-                        className="absolute inset-0 bg-slate-950/65 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white transition cursor-pointer"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ) : (
-                    <label
-                      title="후보 사진 첨부 (선택 사항 · 240×240 자동 압축)"
-                      className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-emerald-600/30 border border-slate-600 hover:border-emerald-400/50 text-emerald-300 text-[10px] font-bold transition cursor-pointer shrink-0 active:scale-95"
-                    >
-                      <Camera className="w-3 h-3" />
-                      <span>사진</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        onChange={(e) => handleCandidatePhotoUpload(idx, e)}
-                        className="hidden"
-                      />
-                    </label>
-                  )}
 
                   {newChoices.length > 2 && (
                     <button
@@ -884,24 +1209,48 @@ export const CreatePollModal: React.FC<CreatePollModalProps> = ({
                   )}
                 </div>
 
-                {/* Row 2: One-line Slogan / Description */}
-                <input
-                  type="text"
-                  value={choice.subtitle}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setNewChoices((prev) =>
-                      prev.map((item, i) => (i === idx ? { ...item, subtitle: val } : item))
-                    );
-                  }}
-                  placeholder="한줄 공약 · 설명 (비워두면 후보 키워드에 맞춰 자동으로 채워집니다)"
-                  className="w-full px-2.5 py-1.5 bg-slate-950/70 border border-slate-700/70 rounded-lg text-slate-300 text-[11px] focus:outline-none focus:border-sky-500"
+                {/* Row 2: Full Synopsis (Cinema) or One-line Slogan (Classic) */}
+                {pollTheme === 'cinema' ? (
+                  <textarea
+                    rows={2}
+                    value={choice.subtitle}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setNewChoices((prev) =>
+                        prev.map((item, i) => (i === idx ? { ...item, subtitle: val } : item))
+                      );
+                    }}
+                    placeholder="간략 줄거리 및 관람 포인트 (투표용지에 말줄임 없이 전체 줄거리가 소개됩니다)"
+                    className="w-full px-2.5 py-1.5 bg-slate-950/80 border border-slate-700/80 rounded-lg text-slate-200 text-[11px] leading-relaxed focus:outline-none focus:border-amber-400 resize-y"
+                  />
+                ) : (
+                  <input
+                    type="text"
+                    value={choice.subtitle}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setNewChoices((prev) =>
+                        prev.map((item, i) => (i === idx ? { ...item, subtitle: val } : item))
+                      );
+                    }}
+                    placeholder="한줄 공약 · 설명 (비워두면 후보 키워드에 맞춰 자동으로 채워집니다)"
+                    className="w-full px-2.5 py-1.5 bg-slate-950/70 border border-slate-700/70 rounded-lg text-slate-300 text-[11px] focus:outline-none focus:border-sky-500"
+                  />
+                )}
+
+                {/* Row 3: Poster / Photo Attachment (File Picker + Drag & Drop + Click & Ctrl+V Paste) */}
+                <CandidatePosterInput
+                  imageUrl={choice.imageUrl}
+                  pollTheme={pollTheme}
+                  candidateIndex={idx}
+                  onImageChange={(dataUrl) => handleSetCandidatePhoto(idx, dataUrl)}
+                  onError={(msg) => setFormError(msg)}
                 />
 
-                {/* Row 3: Keyword-Aware Recommended Party Chips (4~5 chips) */}
+                {/* Row 4: Keyword-Aware Recommended Party / Cinema Tag Chips */}
                 <div className="flex items-center gap-1.5 flex-wrap">
                   <span className="text-[10px] text-slate-400 font-semibold shrink-0">
-                    추천 정당명:
+                    {pollTheme === 'cinema' ? '추천 태그:' : '추천 정당명:'}
                   </span>
                   {suggestions.map((partyChip) => {
                     const isPicked = choice.party.trim() === partyChip;
@@ -934,7 +1283,9 @@ export const CreatePollModal: React.FC<CreatePollModalProps> = ({
         </div>
 
         <p className="text-[10px] text-slate-400">
-          ※ 정당명이나 한줄 공약을 비워두셔도 개설 시 후보 키워드에 맞춰 센스 있는 정당명과 공약이 자동 완성됩니다.
+          {pollTheme === 'cinema'
+            ? '※ 웹에서 찾은 영화 포스터를 [우클릭 → 이미지 복사]한 뒤 포스터 박스를 클릭하고 Ctrl+V를 누르면 파일 저장 없이 2:3 비율(320×480)로 즉시 첨부됩니다.'
+            : '※ 정당명이나 한줄 공약을 비워두셔도 개설 시 후보 키워드에 맞춰 센스 있는 정당명과 공약이 자동 완성됩니다.'}
         </p>
       </div>
 

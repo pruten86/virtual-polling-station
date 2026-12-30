@@ -106,6 +106,9 @@ export const AVATAR_META: Record<AvatarType, AvatarMeta> = {
 };
 
 export const AVATAR_STORAGE_KEY = 'vps_avatar_type_v1';
+export const NICKNAME_STORAGE_KEY = 'vps_voter_nickname_v1';
+
+export type EntryStage = 'resolving_link' | 'lobby' | 'avatar_entry' | 'in_room';
 
 /**
  * Normalizes legacy ('male' | 'female') or unknown values into valid 6-variant AvatarType
@@ -178,10 +181,48 @@ export function normalizeResultVisibility(raw: unknown): ResultVisibility {
   return raw === 'after_close' ? 'after_close' : 'realtime';
 }
 
+export type PollTheme = 'classic' | 'cinema';
+
+export const CINEMA_THEME_TAG = '[🎬시네마]';
+
+export function normalizePollTheme(raw: unknown): PollTheme {
+  return raw === 'cinema' ? 'cinema' : 'classic';
+}
+
+export function parsePollThemeAndDescription(
+  rawDescription?: string | null,
+  explicitTheme?: unknown
+): { theme: PollTheme; cleanDescription: string } {
+  const raw = typeof rawDescription === 'string' ? rawDescription : '';
+  const hasTag = raw.includes(CINEMA_THEME_TAG);
+  const theme: PollTheme =
+    explicitTheme === 'cinema' || hasTag ? 'cinema' : 'classic';
+  const cleanDescription = raw
+    .split(CINEMA_THEME_TAG)
+    .join('')
+    .replace(/^\s+/, '')
+    .trim();
+  return { theme, cleanDescription };
+}
+
+export function encodePollDescriptionWithTheme(
+  description?: string | null,
+  theme?: PollTheme | null
+): string {
+  const { cleanDescription } = parsePollThemeAndDescription(description, theme);
+  if (theme === 'cinema') {
+    return cleanDescription
+      ? `${CINEMA_THEME_TAG} ${cleanDescription}`
+      : CINEMA_THEME_TAG;
+  }
+  return cleanDescription;
+}
+
 export interface PollStation {
   id: string;
   title: string;
   description: string;
+  theme?: PollTheme; // 'classic' (default) | 'cinema'
   category: 'public' | 'private' | 'custom';
   accessCode?: string; // 4-digit code if private
   maxVoters?: number; // Per-channel or custom capacity (default 100)

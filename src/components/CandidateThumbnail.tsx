@@ -14,8 +14,153 @@ interface CandidateThumbnailProps {
   >;
   className?: string;
   showZoomHint?: boolean;
+  isCinema?: boolean;
   onClick?: (e: React.MouseEvent) => void;
 }
+
+const FallbackCinemaPosterSvg: React.FC<{
+  title: string;
+  party?: string;
+  accentBg: string;
+  symbolNumber: number;
+}> = ({ title, party, accentBg, symbolNumber }) => {
+  const gradId = `cinema_poster_bg_${symbolNumber}`;
+  const cleanTitle = (title || `후보작 ${symbolNumber}`).trim();
+  const line1 = cleanTitle.slice(0, 7);
+  const line2 = cleanTitle.length > 7 ? cleanTitle.slice(7, 14) : '';
+  const line3 = cleanTitle.length > 14 ? `${cleanTitle.slice(14, 20)}${cleanTitle.length > 20 ? '…' : ''}` : '';
+
+  return (
+    <svg viewBox="0 0 100 150" className="w-full h-full block select-none" aria-hidden="true">
+      <defs>
+        <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stopColor="#161426" />
+          <stop offset="52%" stopColor="#261A33" />
+          <stop offset="100%" stopColor="#12101D" />
+        </linearGradient>
+      </defs>
+      <rect width="100" height="150" fill={`url(#${gradId})`} />
+      {/* Top warm spotlight cone */}
+      <polygon points="50,4 10,138 90,138" fill="rgba(245, 196, 81, 0.08)" />
+      {/* Gold double poster border */}
+      <rect
+        x="5"
+        y="5"
+        width="90"
+        height="140"
+        rx="5"
+        fill="none"
+        stroke="#D4AF37"
+        strokeWidth="1.8"
+        strokeOpacity="0.78"
+      />
+      <rect
+        x="8.5"
+        y="8.5"
+        width="83"
+        height="133"
+        rx="3.5"
+        fill="none"
+        stroke="#FDE68A"
+        strokeWidth="0.7"
+        strokeOpacity="0.38"
+      />
+      {/* Top Clapperboard & Symbol Number */}
+      <rect
+        x="15"
+        y="15"
+        width="26"
+        height="15"
+        rx="4"
+        fill={accentBg || '#E11D48'}
+      />
+      <text
+        x="28"
+        y="23.5"
+        textAnchor="middle"
+        dominantBaseline="middle"
+        fill="#FFFFFF"
+        fontSize="8.5"
+        fontWeight="900"
+      >
+        #{symbolNumber}
+      </text>
+      <text
+        x="84"
+        y="23"
+        textAnchor="end"
+        dominantBaseline="middle"
+        fill="#FDE68A"
+        fontSize="7"
+        fontWeight="800"
+        letterSpacing="0.8"
+      >
+        CINEMA
+      </text>
+      {/* Center Film Slate Icon */}
+      <g transform="translate(36, 40)">
+        <rect x="0" y="7" width="28" height="19" rx="2.5" fill="#1F2437" stroke="#D4AF37" strokeWidth="1.5" />
+        <rect x="0" y="1" width="28" height="5.5" rx="1.5" fill="#D4AF37" />
+        <line x1="6" y1="1" x2="3" y2="6.5" stroke="#161426" strokeWidth="2" />
+        <line x1="15" y1="1" x2="12" y2="6.5" stroke="#161426" strokeWidth="2" />
+        <line x1="24" y1="1" x2="21" y2="6.5" stroke="#161426" strokeWidth="2" />
+        <polygon points="11,12 11,21 19,16.5" fill="#FDE68A" />
+      </g>
+      {/* Movie Title */}
+      <text
+        x="50"
+        y={line2 ? (line3 ? 84 : 89) : 95}
+        textAnchor="middle"
+        dominantBaseline="middle"
+        fill="#FFFBEB"
+        fontSize="10.5"
+        fontWeight="900"
+      >
+        {line1}
+      </text>
+      {line2 && (
+        <text
+          x="50"
+          y={line3 ? 97 : 103}
+          textAnchor="middle"
+          dominantBaseline="middle"
+          fill="#FFFBEB"
+          fontSize="10.5"
+          fontWeight="900"
+        >
+          {line2}
+        </text>
+      )}
+      {line3 && (
+        <text
+          x="50"
+          y="110"
+          textAnchor="middle"
+          dominantBaseline="middle"
+          fill="#FDE68A"
+          fontSize="9.5"
+          fontWeight="800"
+        >
+          {line3}
+        </text>
+      )}
+      {/* Bottom Director / Genre */}
+      {party && (
+        <text
+          x="50"
+          y="131"
+          textAnchor="middle"
+          dominantBaseline="middle"
+          fill="#D4AF37"
+          fontSize="7.2"
+          fontWeight="700"
+        >
+          {party.length > 12 ? `${party.slice(0, 11)}…` : party}
+        </text>
+      )}
+    </svg>
+  );
+};
 
 const FallbackSnackSvg: React.FC<{
   artKey: SnackArtKey;
@@ -303,6 +448,7 @@ export const CandidateThumbnail: React.FC<CandidateThumbnailProps> = ({
   candidate,
   className = 'w-16 h-16 rounded-xl',
   showZoomHint = false,
+  isCinema = false,
   onClick,
 }) => {
   const [resolvedSrc, setResolvedSrc] = useState<string | null>(
@@ -351,6 +497,13 @@ export const CandidateThumbnail: React.FC<CandidateThumbnailProps> = ({
         onError={() => setLoadFailed(true)}
         className="w-full h-full object-cover select-none"
       />
+    ) : isCinema ? (
+      <FallbackCinemaPosterSvg
+        title={candidate.title}
+        party={candidate.party}
+        accentBg={candidate.accentBg}
+        symbolNumber={candidate.symbolNumber}
+      />
     ) : (
       <FallbackSnackSvg
         artKey={artKey}
@@ -359,17 +512,21 @@ export const CandidateThumbnail: React.FC<CandidateThumbnailProps> = ({
       />
     );
 
+  const borderClass = isCinema
+    ? 'border border-amber-400/60 shadow-md bg-slate-950'
+    : 'border border-slate-300/80 shadow-sm';
+
   if (onClick) {
     return (
       <button
         type="button"
         onClick={onClick}
-        title={`${candidate.title} 사진 크게 보기`}
-        className={`relative overflow-hidden shrink-0 group cursor-zoom-in border border-slate-300/80 shadow-sm ${className}`}
+        title={isCinema ? `${candidate.title} 포스터 크게 보기` : `${candidate.title} 사진 크게 보기`}
+        className={`relative overflow-hidden shrink-0 group cursor-zoom-in ${borderClass} ${className}`}
       >
         {content}
         {showZoomHint && (
-          <span className="absolute bottom-1 right-1 w-5 h-5 rounded-full bg-slate-900/75 text-white flex items-center justify-center opacity-85 group-hover:opacity-100 group-hover:scale-110 transition">
+          <span className="absolute bottom-1 right-1 w-5 h-5 rounded-full bg-slate-900/80 text-white flex items-center justify-center opacity-85 group-hover:opacity-100 group-hover:scale-110 transition">
             <ZoomIn className="w-3 h-3" />
           </span>
         )}
@@ -378,7 +535,7 @@ export const CandidateThumbnail: React.FC<CandidateThumbnailProps> = ({
   }
 
   return (
-    <div className={`relative overflow-hidden shrink-0 border border-slate-300/70 shadow-sm ${className}`}>
+    <div className={`relative overflow-hidden shrink-0 ${borderClass} ${className}`}>
       {content}
     </div>
   );
@@ -386,11 +543,13 @@ export const CandidateThumbnail: React.FC<CandidateThumbnailProps> = ({
 
 interface CandidateImageLightboxProps {
   candidate: Candidate | null;
+  isCinema?: boolean;
   onClose: () => void;
 }
 
 export const CandidateImageLightbox: React.FC<CandidateImageLightboxProps> = ({
   candidate,
+  isCinema = false,
   onClose,
 }) => {
   if (!candidate) return null;
@@ -398,29 +557,49 @@ export const CandidateImageLightbox: React.FC<CandidateImageLightboxProps> = ({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-[95] flex items-center justify-center p-4 bg-slate-950/88 backdrop-blur-md animate-in fade-in duration-150"
+      className="fixed inset-0 z-[95] flex items-center justify-center p-4 bg-slate-950/90 backdrop-blur-md animate-in fade-in duration-150"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="relative w-full max-w-sm bg-white rounded-2xl shadow-2xl overflow-hidden border-2 border-slate-200 animate-in zoom-in-95 duration-150"
+        className={`relative w-full ${
+          isCinema
+            ? 'max-w-md bg-slate-900 border-2 border-amber-400/50 text-slate-100'
+            : 'max-w-sm bg-white border-2 border-slate-200 text-slate-900'
+        } rounded-2xl shadow-2xl overflow-hidden max-h-[90dvh] flex flex-col animate-in zoom-in-95 duration-150`}
       >
         <button
           type="button"
           onClick={onClose}
-          className="absolute top-3 right-3 z-10 w-8 h-8 rounded-full bg-slate-900/75 hover:bg-slate-900 text-white flex items-center justify-center transition cursor-pointer"
-          aria-label="사진 닫기"
+          className="absolute top-3 right-3 z-10 w-8 h-8 rounded-full bg-slate-900/80 hover:bg-slate-950 text-white border border-white/15 flex items-center justify-center transition cursor-pointer"
+          aria-label="포스터 닫기"
         >
           <X className="w-4 h-4" />
         </button>
 
-        <div className="w-full aspect-square bg-slate-100">
-          <CandidateThumbnail
-            candidate={candidate}
-            className="w-full h-full rounded-none border-0"
-          />
-        </div>
+        {isCinema ? (
+          <div className="pt-5 pb-3 px-5 bg-gradient-to-b from-slate-950 via-slate-900 to-slate-900 flex justify-center shrink-0">
+            <div className="w-52 sm:w-60 aspect-[2/3] rounded-lg overflow-hidden shadow-2xl ring-2 ring-amber-400/60">
+              <CandidateThumbnail
+                candidate={candidate}
+                isCinema
+                className="w-full h-full rounded-none border-0"
+              />
+            </div>
+          </div>
+        ) : (
+          <div className="w-full aspect-square bg-slate-100 shrink-0">
+            <CandidateThumbnail
+              candidate={candidate}
+              className="w-full h-full rounded-none border-0"
+            />
+          </div>
+        )}
 
-        <div className="p-4 bg-white space-y-1">
+        <div
+          className={`p-4 overflow-y-auto space-y-1.5 ${
+            isCinema ? 'bg-slate-900 border-t border-amber-400/20' : 'bg-white'
+          }`}
+        >
           <div className="flex items-center gap-2 flex-wrap">
             <span
               className="px-2 py-0.5 rounded-md text-xs font-black text-white"
@@ -428,15 +607,29 @@ export const CandidateImageLightbox: React.FC<CandidateImageLightboxProps> = ({
             >
               기호 {candidate.symbolNumber}번
             </span>
-            <span className="text-xs font-bold text-slate-500">
-              {candidate.party}
-            </span>
+            {candidate.party && (
+              <span
+                className={`text-xs font-bold ${
+                  isCinema ? 'text-amber-300' : 'text-slate-500'
+                }`}
+              >
+                {candidate.party}
+              </span>
+            )}
           </div>
-          <h4 className="text-base font-black text-slate-900 whitespace-normal break-keep break-words">
+          <h4
+            className={`text-base sm:text-lg font-black whitespace-normal break-keep break-words ${
+              isCinema ? 'text-white' : 'text-slate-900'
+            }`}
+          >
             {candidate.title}
           </h4>
           {(candidate.subtitle || candidate.description) && (
-            <p className="text-xs text-slate-600 whitespace-normal break-keep break-words leading-relaxed">
+            <p
+              className={`text-xs sm:text-[13px] whitespace-normal break-keep break-words leading-relaxed ${
+                isCinema ? 'text-slate-200' : 'text-slate-600'
+              }`}
+            >
               {candidate.subtitle || candidate.description}
             </p>
           )}

@@ -23,6 +23,7 @@ export interface EnvironmentResult {
   updateBannerTitle: (title: string, sub?: string) => void;
   updateElectionPosterWall: (pollTitle: string, candidates: Candidate[]) => void;
   setWinterTheme: (enabled: boolean) => void;
+  setCinemaTheme: (enabled: boolean) => void;
   updateWallCutaway: (cameraPos: THREE.Vector3, targetPos: THREE.Vector3, dt: number) => void;
   update: (dt: number) => void;
   ballotBoxMesh: THREE.Group;
@@ -295,6 +296,275 @@ function createSignTexture(title: string, sub: string, bgColor = '#5DAE74'): THR
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   return texture;
+}
+
+// ========================================================
+// Procedural Boutique Cinema Textures (Dark Walnut, Velvet Carpet, Brass Molding, Night Vista)
+// ========================================================
+function createCinemaWalnutFloorTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = 1024;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#24202B';
+  ctx.fillRect(0, 0, 1024, 1024);
+
+  const plankH = 64;
+  const plankW = 256;
+
+  for (let row = 0; row < 1024 / plankH; row++) {
+    const y = row * plankH;
+    const shift = (row % 2) * (plankW / 2);
+    for (let col = -1; col <= 1024 / plankW + 1; col++) {
+      const x = col * plankW - shift;
+      const n = seededNoise(row * 37 + col * 23) - 0.5;
+      const r = Math.round(38 + n * 10);
+      const g = Math.round(33 + n * 8);
+      const b = Math.round(45 + n * 10);
+      ctx.fillStyle = `rgb(${r}, ${g}, ${b})`;
+      ctx.fillRect(x + 1, y + 1, plankW - 2, plankH - 2);
+
+      // Subtle dark-walnut wood grain
+      ctx.fillStyle = 'rgba(212, 175, 55, 0.04)';
+      for (let gIdx = 0; gIdx < 4; gIdx++) {
+        const gx = x + seededNoise(row * 59 + col * 13 + gIdx * 9) * (plankW - 50);
+        const gy = y + 8 + gIdx * 13;
+        const gw = 45 + seededNoise(row * 19 + gIdx * 17) * 85;
+        ctx.fillRect(gx, gy, gw, 1.5);
+      }
+
+      ctx.fillStyle = 'rgba(255, 236, 205, 0.045)';
+      ctx.fillRect(x + 2, y + 2, plankW - 4, 1.5);
+    }
+  }
+
+  ctx.strokeStyle = 'rgba(14, 12, 19, 0.62)';
+  ctx.lineWidth = 1.6;
+  for (let y = 0; y <= 1024; y += plankH) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(1024, y);
+    ctx.stroke();
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(4.5, 3.8);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+function createCinemaRedCarpetTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#8B1E2F';
+  ctx.fillRect(0, 0, 512, 512);
+
+  // Subtle plush velvet weave
+  for (let y = 0; y < 512; y += 6) {
+    ctx.fillStyle = y % 12 === 0 ? 'rgba(164, 42, 62, 0.24)' : 'rgba(92, 15, 28, 0.22)';
+    ctx.fillRect(0, y, 512, 2.5);
+  }
+  for (let i = 0; i < 700; i++) {
+    const sx = seededNoise(i * 17.3) * 512;
+    const sy = seededNoise(i * 31.9) * 512;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(212, 175, 55, 0.06)' : 'rgba(56, 8, 16, 0.18)';
+    ctx.fillRect(sx, sy, 2, 2);
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(3, 3);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+function createCinemaWainscotingTexture(repeatX: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#252131';
+  ctx.fillRect(0, 0, 512, 256);
+
+  const panelW = 64;
+  for (let x = 0; x < 512; x += panelW) {
+    ctx.fillStyle = '#1E1A28';
+    ctx.fillRect(x + 6, 18, panelW - 12, 220);
+
+    ctx.strokeStyle = 'rgba(212, 175, 55, 0.36)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x + 8, 20, panelW - 16, 216);
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.ClampToEdgeWrapping;
+  texture.repeat.set(repeatX, 1);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+function createCinemaSignTexture(
+  title: string,
+  sub: string,
+  accentColor = '#8B1E2F'
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#171421';
+  ctx.fillRect(0, 0, 512, 256);
+
+  ctx.strokeStyle = '#D4AF37';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(6, 6, 500, 244);
+
+  ctx.strokeStyle = 'rgba(212, 175, 55, 0.35)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(14, 14, 484, 228);
+
+  ctx.fillStyle = accentColor;
+  ctx.beginPath();
+  ctx.roundRect(22, 22, 468, 78, 14);
+  ctx.fill();
+
+  ctx.strokeStyle = 'rgba(246, 211, 101, 0.55)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.fillStyle = '#FFF5D6';
+  ctx.font = 'bold 31px "Pretendard", "Noto Sans KR", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(title, 256, 62);
+
+  ctx.fillStyle = '#F8FAFC';
+  ctx.font = '700 25px "Pretendard", "Noto Sans KR", sans-serif';
+  ctx.fillText(sub, 256, 150);
+
+  ctx.fillStyle = '#D4AF37';
+  ctx.font = '600 19px "Pretendard", "Noto Sans KR", sans-serif';
+  ctx.fillText('보트버스 선거관리위원회 · CINEMA', 256, 206);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+function createNightCinemaWindowTexture(seedOffset: number): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 768;
+  c.height = 448;
+  const ctx = c.getContext('2d')!;
+
+  // Deep midnight-indigo lounge sky gradient
+  const skyGrad = ctx.createLinearGradient(0, 0, 0, 448);
+  skyGrad.addColorStop(0, '#0B0F1D');
+  skyGrad.addColorStop(0.48, '#151D36');
+  skyGrad.addColorStop(0.82, '#272643');
+  skyGrad.addColorStop(1, '#3B2B3D');
+  ctx.fillStyle = skyGrad;
+  ctx.fillRect(0, 0, 768, 448);
+
+  // Soft golden crescent moon & twilight glow
+  const moonX = seedOffset === 0 ? 585 : 195;
+  const moonY = 86;
+  const moonHalo = ctx.createRadialGradient(moonX, moonY, 8, moonX, moonY, 110);
+  moonHalo.addColorStop(0, 'rgba(255, 232, 178, 0.72)');
+  moonHalo.addColorStop(0.4, 'rgba(245, 196, 112, 0.22)');
+  moonHalo.addColorStop(1, 'rgba(245, 196, 112, 0)');
+  ctx.fillStyle = moonHalo;
+  ctx.beginPath();
+  ctx.arc(moonX, moonY, 110, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#FFF2C6';
+  ctx.beginPath();
+  ctx.arc(moonX, moonY, 22, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#11172C';
+  ctx.beginPath();
+  ctx.arc(moonX + 8, moonY - 5, 19, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Subtle stars
+  for (let i = 0; i < 34; i++) {
+    const sx = seededNoise(i * 19 + seedOffset * 41) * 768;
+    const sy = seededNoise(i * 29 + seedOffset * 67) * 200;
+    const sr = 1 + seededNoise(i * 11) * 1.8;
+    ctx.fillStyle = `rgba(255, 246, 220, ${0.35 + seededNoise(i * 7) * 0.55})`;
+    ctx.beginPath();
+    ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // City skyline silhouettes with warm glowing lounge windows
+  const buildings = [
+    { x: 18, w: 78, h: 175, c: '#121629' },
+    { x: 88, w: 94, h: 235, c: '#171C33' },
+    { x: 174, w: 72, h: 155, c: '#111526' },
+    { x: 238, w: 108, h: 262, c: '#191E36' },
+    { x: 338, w: 84, h: 192, c: '#14192D' },
+    { x: 414, w: 112, h: 248, c: '#181D34' },
+    { x: 518, w: 78, h: 168, c: '#121628' },
+    { x: 586, w: 104, h: 224, c: '#171C31' },
+    { x: 682, w: 86, h: 186, c: '#13182B' },
+  ];
+
+  buildings.forEach((b, bIdx) => {
+    const topY = 448 - b.h;
+    ctx.fillStyle = b.c;
+    ctx.fillRect(b.x, topY, b.w, b.h);
+
+    const cols = Math.max(2, Math.floor((b.w - 16) / 16));
+    const rows = Math.max(4, Math.floor((b.h - 24) / 20));
+    for (let r = 0; r < rows; r++) {
+      for (let col = 0; col < cols; col++) {
+        const lit = seededNoise(bIdx * 97 + r * 13 + col * 29 + seedOffset * 53) > 0.36;
+        if (!lit) continue;
+        const wx = b.x + 10 + col * 16;
+        const wy = topY + 14 + r * 20;
+        const warmPick = seededNoise(bIdx * 31 + r * 7 + col * 17);
+        ctx.fillStyle =
+          warmPick > 0.65
+            ? 'rgba(255, 216, 128, 0.88)'
+            : warmPick > 0.25
+            ? 'rgba(255, 236, 185, 0.78)'
+            : 'rgba(244, 162, 126, 0.72)';
+        ctx.fillRect(wx, wy, 9, 11);
+      }
+    }
+  });
+
+  // Warm city bokeh horizon lights
+  const bokehColors = [
+    'rgba(255, 206, 115, 0.28)',
+    'rgba(244, 122, 132, 0.22)',
+    'rgba(255, 235, 175, 0.25)',
+  ];
+  for (let k = 0; k < 16; k++) {
+    const bx = 30 + seededNoise(k * 23 + seedOffset * 17) * 708;
+    const by = 330 + seededNoise(k * 41 + seedOffset * 31) * 95;
+    const br = 14 + seededNoise(k * 13) * 24;
+    ctx.fillStyle = bokehColors[k % bokehColors.length];
+    ctx.beginPath();
+    ctx.arc(bx, by, br, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }
 
 // ========================================================
@@ -738,10 +1008,99 @@ export function buildPollingStationEnvironment(): EnvironmentResult {
   const bannerTexture = new THREE.CanvasTexture(bannerCanvas);
   bannerTexture.colorSpace = THREE.SRGBColorSpace;
 
+  let winterEnabled = false;
+  let cinemaEnabled = false;
+  let lastBannerArgs: { title: string; sub?: string } = {
+    title: '제1회 오늘 점심 메뉴 모의투표',
+  };
+  let lastPosterArgs: { pollTitle: string; candidates: Candidate[] } = {
+    pollTitle: '제1회 오늘 점심 메뉴 모의투표',
+    candidates: [],
+  };
+  let lastBillboardArgs: {
+    results: { id: string; title: string; votes: number; percent: number }[];
+    totalVotes: number;
+    pollTitle?: string;
+    isClosed?: boolean;
+    options?: { hideResults?: boolean; scheduledDeadlineText?: string };
+  } | null = null;
+  let paintCinemaWallAndEaselPosters: ((pollTitle: string, candidates: Candidate[]) => void) | null =
+    null;
+
   const updateBannerTitle = (
     titleText: string,
     subText = '서울특별시 가상 제1투표구  |  소중한 한 표, 현명한 선택!'
   ) => {
+    lastBannerArgs = { title: titleText, sub: subText };
+
+    if (cinemaEnabled) {
+      // Boutique Cinema Marquee Banner Surface (Deep Velvet Charcoal + Warm Gold Trim)
+      const bgGrad = bannerCtx.createLinearGradient(0, 0, 1200, 240);
+      bgGrad.addColorStop(0, '#14111D');
+      bgGrad.addColorStop(0.5, '#211829');
+      bgGrad.addColorStop(1, '#14111D');
+      bannerCtx.fillStyle = bgGrad;
+      bannerCtx.fillRect(0, 0, 1200, 240);
+
+      // Burgundy & Gold marquee border rails
+      bannerCtx.fillStyle = '#8B1E2F';
+      bannerCtx.fillRect(0, 0, 1200, 16);
+      bannerCtx.fillRect(0, 224, 1200, 16);
+
+      bannerCtx.strokeStyle = '#D4AF37';
+      bannerCtx.lineWidth = 4;
+      bannerCtx.strokeRect(16, 22, 1168, 196);
+
+      // Left Gold Cinema Emblem
+      bannerCtx.fillStyle = '#8B1E2F';
+      bannerCtx.beginPath();
+      bannerCtx.arc(84, 120, 46, 0, Math.PI * 2);
+      bannerCtx.fill();
+
+      bannerCtx.strokeStyle = '#F3D27A';
+      bannerCtx.lineWidth = 4;
+      bannerCtx.beginPath();
+      bannerCtx.arc(84, 120, 40, 0, Math.PI * 2);
+      bannerCtx.stroke();
+
+      bannerCtx.fillStyle = '#FFF3C4';
+      bannerCtx.font = '900 28px "Pretendard", "Noto Sans KR", sans-serif';
+      bannerCtx.textAlign = 'center';
+      bannerCtx.textBaseline = 'middle';
+      bannerCtx.fillText('상영작', 84, 121);
+
+      // Kicker line + Main Cinema Poll Title
+      bannerCtx.textAlign = 'left';
+      bannerCtx.fillStyle = '#F3D27A';
+      bannerCtx.font = '800 22px "Pretendard", "Noto Sans KR", sans-serif';
+      bannerCtx.fillText('🎬 CINEMA VOTEVERSE — 상영작 선정 투표소', 154, 62);
+
+      bannerCtx.fillStyle = '#FFF9EC';
+      const fontSize = titleText.length > 22 ? 38 : 46;
+      bannerCtx.font = `900 ${fontSize}px "Pretendard", "Noto Sans KR", sans-serif`;
+      bannerCtx.fillText(titleText, 154, 118);
+
+      bannerCtx.fillStyle = '#C8B9A6';
+      bannerCtx.font = '600 23px "Pretendard", "Noto Sans KR", sans-serif';
+      bannerCtx.fillText('프리미엄 시네마 특별관  |  포스터와 줄거리를 감상하고 투표하세요', 154, 174);
+
+      // Right Gold Commission Seal
+      bannerCtx.strokeStyle = '#D4AF37';
+      bannerCtx.lineWidth = 3.5;
+      bannerCtx.beginPath();
+      bannerCtx.roundRect(1020, 50, 132, 136, 16);
+      bannerCtx.stroke();
+
+      bannerCtx.fillStyle = '#F3D27A';
+      bannerCtx.font = 'bold 23px "Pretendard", sans-serif';
+      bannerCtx.textAlign = 'center';
+      bannerCtx.fillText('보트버스', 1086, 102);
+      bannerCtx.fillText('선관위인', 1086, 138);
+
+      bannerTexture.needsUpdate = true;
+      return;
+    }
+
     // Warm cream diorama banner surface
     bannerCtx.fillStyle = '#FFFBF4';
     bannerCtx.fillRect(0, 0, 1200, 240);
@@ -909,11 +1268,253 @@ export function buildPollingStationEnvironment(): EnvironmentResult {
   let posterRenderSeq = 0;
 
   const updateElectionPosterWall = (pollTitle: string, candidates: Candidate[]) => {
+    lastPosterArgs = { pollTitle, candidates };
+    if (paintCinemaWallAndEaselPosters) {
+      paintCinemaWallAndEaselPosters(pollTitle, candidates);
+    }
+
     const seq = ++posterRenderSeq;
     const W = 1280;
     const H = 760;
 
     const paintPosterBoard = async () => {
+      if (cinemaEnabled) {
+        // Boutique Cinema Floor Showcase: Deep Velvet Ebony + Gold Frame + Vertical 2:3 Movie Poster Cards
+        posterCtx.fillStyle = '#14121D';
+        posterCtx.fillRect(0, 0, W, H);
+
+        posterCtx.strokeStyle = '#D4AF37';
+        posterCtx.lineWidth = 5;
+        posterCtx.beginPath();
+        posterCtx.roundRect(14, 14, W - 28, H - 28, 22);
+        posterCtx.stroke();
+
+        // Cinema Header Ribbon
+        posterCtx.fillStyle = '#221728';
+        posterCtx.beginPath();
+        posterCtx.roundRect(28, 24, W - 56, 74, 16);
+        posterCtx.fill();
+        posterCtx.strokeStyle = 'rgba(212, 175, 55, 0.45)';
+        posterCtx.lineWidth = 2;
+        posterCtx.stroke();
+
+        posterCtx.fillStyle = '#8B1E2F';
+        posterCtx.beginPath();
+        posterCtx.roundRect(42, 38, 246, 46, 10);
+        posterCtx.fill();
+        posterCtx.strokeStyle = '#F3D27A';
+        posterCtx.lineWidth = 1.8;
+        posterCtx.stroke();
+
+        posterCtx.fillStyle = '#FFF3C4';
+        posterCtx.font = '900 21px "Pretendard", "Noto Sans KR", sans-serif';
+        posterCtx.textAlign = 'center';
+        posterCtx.textBaseline = 'middle';
+        posterCtx.fillText('🎬 NOW VOTING 상영작', 165, 62);
+
+        posterCtx.fillStyle = '#FFF9EC';
+        posterCtx.font = 'bold 27px "Pretendard", "Noto Sans KR", sans-serif';
+        posterCtx.textAlign = 'left';
+        const trimmedCinemaTitle =
+          pollTitle.length > 25 ? `${pollTitle.slice(0, 25)}…` : pollTitle;
+        posterCtx.fillText(trimmedCinemaTitle, 306, 62);
+
+        posterCtx.fillStyle = '#D4AF37';
+        posterCtx.font = '600 18px "Pretendard", "Noto Sans KR", sans-serif';
+        posterCtx.textAlign = 'right';
+        posterCtx.fillText('보트버스 선거관리위원회', W - 48, 62);
+
+        const list = candidates.slice(0, 8);
+        const count = Math.max(1, list.length);
+        const rows = count <= 4 ? 1 : 2;
+        const cols = rows === 1 ? Math.max(2, count) : Math.ceil(count / 2);
+
+        const padX = 32;
+        const topY = 114;
+        const bottomPad = 26;
+        const gapX = 18;
+        const gapY = 16;
+        const availW = W - padX * 2;
+        const availH = H - topY - bottomPad;
+        const cardW = (availW - gapX * (cols - 1)) / cols;
+        const cardH = (availH - gapY * (rows - 1)) / rows;
+
+        for (let i = 0; i < list.length; i++) {
+          if (seq !== posterRenderSeq) return;
+          const cand = list[i];
+          const col = i % cols;
+          const row = Math.floor(i / cols);
+          const x = padX + col * (cardW + gapX);
+          const y = topY + row * (cardH + gapY);
+
+          posterCtx.fillStyle = '#1D192B';
+          posterCtx.beginPath();
+          posterCtx.roundRect(x, y, cardW, cardH, 16);
+          posterCtx.fill();
+
+          posterCtx.strokeStyle = 'rgba(212, 175, 55, 0.55)';
+          posterCtx.lineWidth = 2.5;
+          posterCtx.stroke();
+
+          if (rows === 1 && count <= 4) {
+            // Vertical 2:3 Poster Showcase + Title & Director/Genre below or beside
+            const useSideLayout = count <= 3;
+            if (useSideLayout) {
+              const pH = Math.min(cardH - 36, 460);
+              const pW = Math.round((pH * 2) / 3);
+              const pX = x + 18;
+              const pY = y + (cardH - pH) / 2;
+
+              await drawCandidateVisualOnCanvas(posterCtx, cand, pX, pY, pW, pH, {
+                radius: 10,
+                isCinema: true,
+              });
+              if (seq !== posterRenderSeq) return;
+
+              posterCtx.strokeStyle = '#D4AF37';
+              posterCtx.lineWidth = 2.2;
+              posterCtx.beginPath();
+              posterCtx.roundRect(pX, pY, pW, pH, 10);
+              posterCtx.stroke();
+
+              const tx = pX + pW + 18;
+              const maxTW = x + cardW - tx - 16;
+              posterCtx.fillStyle = '#F3D27A';
+              posterCtx.textAlign = 'left';
+              posterCtx.textBaseline = 'middle';
+              posterCtx.font = '800 20px "Pretendard", "Noto Sans KR", sans-serif';
+              posterCtx.fillText(`기호 ${cand.symbolNumber}`, tx, pY + 30);
+
+              if (cand.party) {
+                posterCtx.fillStyle = '#CBD5E1';
+                posterCtx.font = '600 16px "Pretendard", "Noto Sans KR", sans-serif';
+                const pTrim = cand.party.length > 15 ? `${cand.party.slice(0, 15)}…` : cand.party;
+                posterCtx.fillText(pTrim, tx, pY + 62);
+              }
+
+              posterCtx.fillStyle = '#FFFFFF';
+              posterCtx.font = '900 26px "Pretendard", "Noto Sans KR", sans-serif';
+              const words = cand.title.split(' ');
+              const lines: string[] = [];
+              let cur = '';
+              for (const w of words) {
+                const test = cur ? `${cur} ${w}` : w;
+                if (posterCtx.measureText(test).width > maxTW && cur) {
+                  lines.push(cur);
+                  cur = w;
+                } else {
+                  cur = test;
+                }
+              }
+              if (cur) lines.push(cur);
+              lines.slice(0, 3).forEach((ln, li) => {
+                posterCtx.fillText(ln, tx, pY + 114 + li * 34);
+              });
+
+              const syn = cand.subtitle || cand.description || '';
+              if (syn) {
+                posterCtx.fillStyle = '#94A3B8';
+                posterCtx.font = '500 16px "Pretendard", "Noto Sans KR", sans-serif';
+                const chars = Array.from(syn);
+                const synLines: string[] = [];
+                let sCur = '';
+                for (const ch of chars) {
+                  const test = sCur + ch;
+                  if (posterCtx.measureText(test).width > maxTW && sCur) {
+                    synLines.push(sCur);
+                    sCur = ch;
+                  } else {
+                    sCur = test;
+                  }
+                }
+                if (sCur) synLines.push(sCur);
+                const synBaseY = pY + 124 + Math.min(3, lines.length) * 34 + 20;
+                synLines.slice(0, 5).forEach((sln, si) => {
+                  const txt = si === 4 && synLines.length > 5 ? `${sln.slice(0, -1)}…` : sln;
+                  posterCtx.fillText(txt, tx, synBaseY + si * 24);
+                });
+              }
+            } else {
+              // 4 vertical 2:3 movie posters side-by-side in 1 row
+              const maxPH = cardH - 126;
+              const pW = Math.min(cardW - 36, Math.round((maxPH * 2) / 3));
+              const pH = Math.round((pW * 3) / 2);
+              const pX = x + (cardW - pW) / 2;
+              const pY = y + 16;
+
+              await drawCandidateVisualOnCanvas(posterCtx, cand, pX, pY, pW, pH, {
+                radius: 10,
+                isCinema: true,
+              });
+              if (seq !== posterRenderSeq) return;
+
+              posterCtx.strokeStyle = '#D4AF37';
+              posterCtx.lineWidth = 2.4;
+              posterCtx.beginPath();
+              posterCtx.roundRect(pX, pY, pW, pH, 10);
+              posterCtx.stroke();
+
+              posterCtx.fillStyle = '#F3D27A';
+              posterCtx.textAlign = 'center';
+              posterCtx.textBaseline = 'middle';
+              posterCtx.font = '800 18px "Pretendard", "Noto Sans KR", sans-serif';
+              const metaLine = cand.party
+                ? `기호 ${cand.symbolNumber} · ${cand.party.slice(0, 10)}`
+                : `기호 ${cand.symbolNumber}`;
+              posterCtx.fillText(metaLine, x + cardW / 2, pY + pH + 28);
+
+              posterCtx.fillStyle = '#FFFFFF';
+              posterCtx.font = '900 23px "Pretendard", "Noto Sans KR", sans-serif';
+              const cleanT = cand.title.length > 13 ? `${cand.title.slice(0, 13)}…` : cand.title;
+              posterCtx.fillText(cleanT, x + cardW / 2, pY + pH + 64);
+            }
+          } else {
+            // 2-row compact cinema card with 2:3 poster on left
+            const pH = cardH - 28;
+            const pW = Math.round((pH * 2) / 3);
+            const pX = x + 14;
+            const pY = y + 14;
+
+            await drawCandidateVisualOnCanvas(posterCtx, cand, pX, pY, pW, pH, {
+              radius: 8,
+              isCinema: true,
+            });
+            if (seq !== posterRenderSeq) return;
+
+            posterCtx.strokeStyle = '#D4AF37';
+            posterCtx.lineWidth = 2;
+            posterCtx.beginPath();
+            posterCtx.roundRect(pX, pY, pW, pH, 8);
+            posterCtx.stroke();
+
+            const tx = pX + pW + 14;
+            const maxTW = x + cardW - tx - 12;
+            posterCtx.fillStyle = '#F3D27A';
+            posterCtx.textAlign = 'left';
+            posterCtx.textBaseline = 'middle';
+            posterCtx.font = '800 17px "Pretendard", "Noto Sans KR", sans-serif';
+            posterCtx.fillText(`기호 ${cand.symbolNumber}`, tx, pY + 26);
+
+            posterCtx.fillStyle = '#FFFFFF';
+            posterCtx.font = '900 21px "Pretendard", "Noto Sans KR", sans-serif';
+            const cleanT = cand.title.length > 11 ? `${cand.title.slice(0, 11)}…` : cand.title;
+            posterCtx.fillText(cleanT, tx, pY + 62, maxTW);
+
+            if (cand.party) {
+              posterCtx.fillStyle = '#CBD5E1';
+              posterCtx.font = '600 15px "Pretendard", "Noto Sans KR", sans-serif';
+              const cleanP = cand.party.length > 13 ? `${cand.party.slice(0, 13)}…` : cand.party;
+              posterCtx.fillText(cleanP, tx, pY + 96, maxTW);
+            }
+          }
+        }
+
+        if (seq === posterRenderSeq) {
+          posterTexture.needsUpdate = true;
+        }
+        return;
+      }
+
       // Warm soft parchment/linen floor exhibit mat background
       posterCtx.fillStyle = '#FBF5EA';
       posterCtx.fillRect(0, 0, W, H);
@@ -2191,10 +2792,711 @@ export function buildPollingStationEnvironment(): EnvironmentResult {
   winterWarmLight.position.set(-3.2, 4.1, -3.2);
   winterThemeGroup.add(winterWarmLight);
 
+  // ========================================================
+  // 3-D. Boutique Cinema Exclusive Diorama ('theme === cinema' ONLY)
+  // - Burgundy Red Carpet with Gold Borders & Warm Floor Guide Lights
+  // - Back-Wall Pleated Burgundy Velvet Curtains & Bulb Marquee Frame
+  // - Left-Wall Night Cinema Lounge Window + Vertical 2:3 'NOW VOTING' LED Poster Lightboxes
+  // - 3D '오늘의 상영 후보 안내' Tripod Easel Stand beside Zone 1 Desk
+  // ========================================================
+  const cinemaFloorTexture = createCinemaWalnutFloorTexture();
+  const cinemaCarpetTexture = createCinemaRedCarpetTexture();
+  const classicBackWainscotTex = backWainscotMat.map;
+  const classicLeftWainscotTex = leftWainscotMat.map;
+  const cinemaBackWainscotTex = createCinemaWainscotingTexture(11);
+  const cinemaLeftWainscotTex = createCinemaWainscotingTexture(9);
+
+  const cinemaBrushedGoldMat = new THREE.MeshStandardMaterial({
+    color: 0xd4af37,
+    roughness: 0.34,
+    metalness: 0.65,
+  });
+  const cinemaDarkWalnutMat = new THREE.MeshStandardMaterial({
+    color: 0x2a212d,
+    roughness: 0.56,
+    metalness: 0.06,
+  });
+  const cinemaVelvetA = new THREE.MeshStandardMaterial({
+    color: 0x8b1e2f,
+    roughness: 0.92,
+    metalness: 0.0,
+  });
+  const cinemaVelvetB = new THREE.MeshStandardMaterial({
+    color: 0x681321,
+    roughness: 0.94,
+    metalness: 0.0,
+  });
+  const cinemaMarqueeBulbMat = new THREE.MeshStandardMaterial({
+    color: 0xfff1c2,
+    emissive: 0xffbc4c,
+    emissiveIntensity: 0.95,
+    roughness: 0.28,
+    metalness: 0.05,
+  });
+
+  // 1) Burgundy Red Carpet & Floor Guide Lights (Entrance -> 1 -> 2 -> 3 -> 4 -> Exit)
+  const cinemaCarpetGroup = new THREE.Group();
+  cinemaCarpetGroup.visible = false;
+  sceneGroup.add(cinemaCarpetGroup);
+
+  const carpetGoldBorderMat = new THREE.MeshStandardMaterial({
+    color: 0xd4af37,
+    roughness: 0.38,
+    metalness: 0.58,
+    polygonOffset: true,
+    polygonOffsetFactor: -1.1,
+    polygonOffsetUnits: -1.1,
+  });
+  const carpetVelvetMat = new THREE.MeshStandardMaterial({
+    map: cinemaCarpetTexture,
+    roughness: 0.9,
+    metalness: 0.0,
+    polygonOffset: true,
+    polygonOffsetFactor: -1.5,
+    polygonOffsetUnits: -1.5,
+  });
+
+  const addRedCarpetRunner = (
+    cx: number,
+    cz: number,
+    w: number,
+    d: number,
+    rotY = 0,
+    yBase = 0.012
+  ) => {
+    const seg = new THREE.Group();
+    seg.position.set(cx, yBase, cz);
+    seg.rotation.y = rotY;
+
+    const goldBase = new THREE.Mesh(
+      new THREE.ShapeGeometry(createRoundedRectShape(w + 0.14, d + 0.14, 0.14), 10),
+      carpetGoldBorderMat
+    );
+    goldBase.rotation.x = -Math.PI / 2;
+    goldBase.receiveShadow = true;
+    seg.add(goldBase);
+
+    const redTop = new THREE.Mesh(
+      new THREE.ShapeGeometry(createRoundedRectShape(w, d, 0.1), 10),
+      carpetVelvetMat
+    );
+    redTop.rotation.x = -Math.PI / 2;
+    redTop.position.y = 0.002;
+    redTop.receiveShadow = true;
+    seg.add(redTop);
+
+    cinemaCarpetGroup.add(seg);
+  };
+
+  // Entrance (-6.5, 4.5) -> Zone 1 Desk (-6.5, -3.3)
+  addRedCarpetRunner(-6.5, 0.65, 1.66, 8.1, 0, 0.011);
+  // Zone 1 (-6.5, -3.38) -> Zone 2 (0, -3.38) -> Zone 3 (5.5, -3.38)
+  addRedCarpetRunner(-0.35, -3.38, 13.9, 1.62, 0, 0.012);
+  // Zone 3 (5.95, -3.38) -> Zone 4 Billboard (6.1, 1.8)
+  addRedCarpetRunner(5.95, -0.55, 1.62, 5.9, 0, 0.011);
+  // Zone 4 (6.05, 1.95) -> Exit (8.5, 4.3)
+  addRedCarpetRunner(7.25, 3.12, 1.56, 3.85, Math.PI / 4, 0.012);
+
+  // Cinema Red Carpet Front Premiere Title Strip (replaces classic sage directional strip)
+  const cinemaPathCanvas = document.createElement('canvas');
+  cinemaPathCanvas.width = 1024;
+  cinemaPathCanvas.height = 224;
+  const cpCtx = cinemaPathCanvas.getContext('2d')!;
+  cpCtx.fillStyle = 'rgba(23, 18, 31, 0.96)';
+  cpCtx.beginPath();
+  cpCtx.roundRect(14, 22, 996, 180, 90);
+  cpCtx.fill();
+  cpCtx.strokeStyle = '#D4AF37';
+  cpCtx.lineWidth = 8;
+  cpCtx.stroke();
+  cpCtx.fillStyle = '#F5D77F';
+  cpCtx.font = 'bold 35px "Pretendard", "Noto Sans KR", sans-serif';
+  cpCtx.textAlign = 'center';
+  cpCtx.textBaseline = 'middle';
+  cpCtx.fillText(
+    '🎬 상영작 투표 동선  ▶  1. 티켓·투표권  ▶  2. 기표 부스  ▶  3. 투표함  ▶  4. BOX OFFICE',
+    512,
+    112
+  );
+  const cinemaPathTex = new THREE.CanvasTexture(cinemaPathCanvas);
+  cinemaPathTex.colorSpace = THREE.SRGBColorSpace;
+  const cinemaPathMesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(10.6, 1.12),
+    new THREE.MeshBasicMaterial({
+      map: cinemaPathTex,
+      transparent: true,
+      opacity: 0.95,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    })
+  );
+  cinemaPathMesh.rotation.x = -Math.PI / 2;
+  cinemaPathMesh.position.set(0.1, 0.022, 3.85);
+  cinemaCarpetGroup.add(cinemaPathMesh);
+
+  // Warm Glowing Circular Brass Floor Guide Lights along the Red Carpet edges
+  const guideRimGeo = new THREE.CylinderGeometry(0.085, 0.098, 0.02, 16);
+  const guideLensGeo = new THREE.CylinderGeometry(0.058, 0.058, 0.024, 16);
+  const guideLensMat = new THREE.MeshStandardMaterial({
+    color: 0xfff0c2,
+    emissive: 0xffb84d,
+    emissiveIntensity: 1.15,
+    roughness: 0.25,
+  });
+  const guideLightCoords: [number, number][] = [
+    [-7.46, 3.8],
+    [-5.54, 3.8],
+    [-7.46, 1.2],
+    [-5.54, 1.2],
+    [-7.46, -1.4],
+    [-5.54, -1.4],
+    [-3.35, -4.32],
+    [-3.35, -2.44],
+    [2.75, -4.32],
+    [2.75, -2.44],
+    [5.02, -0.8],
+    [6.88, -0.8],
+    [5.02, 1.4],
+    [7.05, 1.75],
+    [7.62, 4.48],
+    [9.18, 3.45],
+  ];
+  guideLightCoords.forEach(([gx, gz]) => {
+    const puck = new THREE.Group();
+    puck.position.set(gx, 0.012, gz);
+    const rim = new THREE.Mesh(guideRimGeo, cinemaBrushedGoldMat);
+    const lens = new THREE.Mesh(guideLensGeo, guideLensMat);
+    lens.position.y = 0.003;
+    puck.add(rim, lens);
+    cinemaCarpetGroup.add(puck);
+  });
+
+  // 2) Back-Wall Pleated Burgundy Velvet Curtains & Marquee Bulb Frame (included in backWallAssembly)
+  const cinemaBackWallGroup = new THREE.Group();
+  cinemaBackWallGroup.visible = false;
+  sceneGroup.add(cinemaBackWallGroup);
+
+  const buildVelvetCurtainWing = (
+    centerX: number,
+    spanW: number,
+    pleats: number,
+    tieSide: -1 | 1
+  ): THREE.Group => {
+    const wing = new THREE.Group();
+    wing.position.set(centerX, 0, -8.86);
+
+    const curtainH = 3.74;
+    const pleatR = (spanW / pleats) * 0.62;
+    const pleatGeo = new THREE.CylinderGeometry(pleatR * 0.92, pleatR * 1.06, curtainH, 12);
+
+    for (let i = 0; i < pleats; i++) {
+      const t = pleats === 1 ? 0.5 : i / (pleats - 1);
+      const px = -spanW / 2 + t * spanW;
+      const pz = Math.sin(i * 1.6) * 0.025;
+      const fold = new THREE.Mesh(pleatGeo, i % 2 === 0 ? cinemaVelvetA : cinemaVelvetB);
+      fold.position.set(px, 1.35 + curtainH / 2, pz);
+      fold.scale.set(1.05, 1, 0.68);
+      fold.castShadow = true;
+      fold.receiveShadow = true;
+      wing.add(fold);
+    }
+
+    // Sculpted upper velvet valance pelmet + gold trim rail
+    const pelmet = new THREE.Mesh(
+      createRoundedPanelGeometry(spanW + 0.14, 0.34, 0.16, 0.06, 0.02),
+      cinemaVelvetB
+    );
+    pelmet.position.set(0, 5.14, 0.04);
+    wing.add(pelmet);
+
+    const pelmetGoldBar = new THREE.Mesh(
+      createRoundedSlabGeometry(spanW + 0.18, 0.055, 0.19, 0.02, 0.01),
+      cinemaBrushedGoldMat
+    );
+    pelmetGoldBar.position.set(0, 4.96, 0.045);
+    wing.add(pelmetGoldBar);
+
+    // Gold rope tieback + tassel
+    const tieBand = new THREE.Mesh(
+      new THREE.TorusGeometry(Math.min(0.42, spanW * 0.32), 0.028, 8, 18, Math.PI),
+      cinemaBrushedGoldMat
+    );
+    tieBand.rotation.x = Math.PI / 2;
+    tieBand.position.set(tieSide * (spanW * 0.14), 2.38, 0.04);
+    wing.add(tieBand);
+
+    const tassel = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.18, 10), cinemaBrushedGoldMat);
+    tassel.position.set(tieSide * (spanW * 0.36), 2.24, 0.12);
+    wing.add(tassel);
+
+    return wing;
+  };
+
+  // Left velvet drape between Taegeukgi (-9.29..-6.71) and Banner (-5.11..5.11)
+  cinemaBackWallGroup.add(buildVelvetCurtainWing(-5.92, 1.24, 7, -1));
+  // Right grand theater velvet drapes flanking right side of Banner (5.26..9.6)
+  cinemaBackWallGroup.add(buildVelvetCurtainWing(6.28, 1.85, 10, 1));
+  cinemaBackWallGroup.add(buildVelvetCurtainWing(8.52, 2.15, 11, 1));
+
+  // Bulb Marquee Sign Frame surrounding Overhead Banner (X ∈ [-5.18, 5.18], Y ∈ [2.84, 5.16])
+  const marqueeBulbGeo = new THREE.SphereGeometry(0.044, 10, 8);
+  const addMarqueeBulbsAroundRect = (
+    parent: THREE.Group,
+    cx: number,
+    cy: number,
+    cz: number,
+    halfW: number,
+    halfH: number,
+    topCount: number,
+    sideCount: number
+  ) => {
+    for (let i = 0; i < topCount; i++) {
+      const t = i / (topCount - 1);
+      const bx = cx - halfW + t * (halfW * 2);
+      const topBulb = new THREE.Mesh(marqueeBulbGeo, cinemaMarqueeBulbMat);
+      topBulb.position.set(bx, cy + halfH, cz);
+      const botBulb = new THREE.Mesh(marqueeBulbGeo, cinemaMarqueeBulbMat);
+      botBulb.position.set(bx, cy - halfH, cz);
+      parent.add(topBulb, botBulb);
+    }
+    for (let j = 1; j < sideCount - 1; j++) {
+      const t = j / (sideCount - 1);
+      const by = cy - halfH + t * (halfH * 2);
+      const leftBulb = new THREE.Mesh(marqueeBulbGeo, cinemaMarqueeBulbMat);
+      leftBulb.position.set(cx - halfW, by, cz);
+      const rightBulb = new THREE.Mesh(marqueeBulbGeo, cinemaMarqueeBulbMat);
+      rightBulb.position.set(cx + halfW, by, cz);
+      parent.add(leftBulb, rightBulb);
+    }
+  };
+  addMarqueeBulbsAroundRect(cinemaBackWallGroup, 0, 4.0, -8.88, 5.04, 1.06, 21, 6);
+
+  // 3) Left-Wall Night Cinema Lounge Window (Z = -5.3, leaving Z ∈ [-2.3, 6.5] for 2:3 LED Poster Lightboxes)
+  const cinemaWindowsGroup = new THREE.Group();
+  cinemaWindowsGroup.visible = false;
+  sceneGroup.add(cinemaWindowsGroup);
+
+  const createNightCinemaLoungeWindow = (
+    width: number,
+    height: number,
+    verticalMullions: number,
+    seedOffset: number
+  ): THREE.Group => {
+    const winGroup = new THREE.Group();
+    const frameThick = 0.14;
+    const frameDepth = 0.24;
+    const innerW = width - frameThick * 2;
+    const innerH = height - frameThick * 2;
+
+    const topBeam = new THREE.Mesh(
+      createRoundedSlabGeometry(width + 0.08, frameThick, frameDepth + 0.04, 0.04, 0.015),
+      cinemaDarkWalnutMat
+    );
+    topBeam.position.set(0, height / 2 - frameThick / 2, frameDepth / 2);
+    winGroup.add(topBeam);
+
+    const bottomSill = new THREE.Mesh(
+      createRoundedSlabGeometry(width + 0.2, frameThick + 0.02, frameDepth + 0.14, 0.05, 0.02),
+      cinemaBrushedGoldMat
+    );
+    bottomSill.position.set(0, -height / 2 + frameThick / 2 - 0.01, frameDepth / 2 + 0.05);
+    winGroup.add(bottomSill);
+
+    [-1, 1].forEach((side) => {
+      const sideBeam = new THREE.Mesh(
+        createRoundedPanelGeometry(frameThick, height - frameThick * 1.4, frameDepth, 0.04, 0.015),
+        cinemaDarkWalnutMat
+      );
+      sideBeam.position.set(side * (width / 2 - frameThick / 2), 0, frameDepth / 2);
+      winGroup.add(sideBeam);
+    });
+
+    const backdropMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(innerW + 0.04, innerH + 0.04),
+      new THREE.MeshBasicMaterial({
+        map: createNightCinemaWindowTexture(seedOffset),
+      })
+    );
+    backdropMesh.position.set(0, 0, 0.03);
+    winGroup.add(backdropMesh);
+
+    const glassMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(innerW, innerH),
+      new THREE.MeshStandardMaterial({
+        color: 0x1c2540,
+        transparent: true,
+        opacity: 0.18,
+        roughness: 0.1,
+        metalness: 0.12,
+        depthWrite: false,
+      })
+    );
+    glassMesh.position.set(0, 0, 0.2);
+    winGroup.add(glassMesh);
+
+    const hBar = new THREE.Mesh(
+      new THREE.BoxGeometry(innerW, 0.055, 0.05),
+      cinemaBrushedGoldMat
+    );
+    hBar.position.set(0, 0.08, 0.215);
+    winGroup.add(hBar);
+
+    for (let m = 1; m <= verticalMullions; m++) {
+      const mx = -innerW / 2 + (innerW / (verticalMullions + 1)) * m;
+      const vBar = new THREE.Mesh(
+        new THREE.BoxGeometry(0.055, innerH, 0.05),
+        cinemaBrushedGoldMat
+      );
+      vBar.position.set(mx, 0, 0.215);
+      winGroup.add(vBar);
+    }
+
+    return winGroup;
+  };
+
+  const leftCinemaNightWindow = createNightCinemaLoungeWindow(3.85, 2.32, 2, 0);
+  leftCinemaNightWindow.position.set(-10.98, 3.38, -5.35);
+  leftCinemaNightWindow.rotation.y = Math.PI / 2;
+  cinemaWindowsGroup.add(leftCinemaNightWindow);
+
+  // 4) Left-Wall Vertical 2:3 'NOW VOTING' LED Movie Poster Lightbox Gallery (included in leftWallAssembly)
+  const cinemaPosterGalleryGroup = new THREE.Group();
+  cinemaPosterGalleryGroup.visible = false;
+  sceneGroup.add(cinemaPosterGalleryGroup);
+
+  // Illuminated Header Bar above Left-Wall Poster Gallery
+  const galleryHeaderCanvas = document.createElement('canvas');
+  galleryHeaderCanvas.width = 1024;
+  galleryHeaderCanvas.height = 128;
+  const ghCtx = galleryHeaderCanvas.getContext('2d')!;
+  ghCtx.fillStyle = '#15121F';
+  ghCtx.fillRect(0, 0, 1024, 128);
+  ghCtx.strokeStyle = '#D4AF37';
+  ghCtx.lineWidth = 6;
+  ghCtx.strokeRect(6, 6, 1012, 116);
+  ghCtx.fillStyle = '#F5D77F';
+  ghCtx.font = '900 42px "Pretendard", "Noto Sans KR", sans-serif';
+  ghCtx.textAlign = 'center';
+  ghCtx.textBaseline = 'middle';
+  ghCtx.fillText('🎬 NOW VOTING  ·  상영 후보작 포스터 갤러리', 512, 66);
+  const galleryHeaderTex = new THREE.CanvasTexture(galleryHeaderCanvas);
+  galleryHeaderTex.colorSpace = THREE.SRGBColorSpace;
+
+  const galleryHeaderFrame = new THREE.Mesh(
+    createRoundedPanelGeometry(6.2, 0.48, 0.08, 0.08, 0.015),
+    cinemaBrushedGoldMat
+  );
+  galleryHeaderFrame.position.set(-10.93, 4.46, 2.15);
+  galleryHeaderFrame.rotation.y = Math.PI / 2;
+  cinemaPosterGalleryGroup.add(galleryHeaderFrame);
+
+  const galleryHeaderPlane = new THREE.Mesh(
+    new THREE.PlaneGeometry(6.04, 0.38),
+    new THREE.MeshBasicMaterial({ map: galleryHeaderTex })
+  );
+  galleryHeaderPlane.position.set(-10.885, 4.46, 2.15);
+  galleryHeaderPlane.rotation.y = Math.PI / 2;
+  cinemaPosterGalleryGroup.add(galleryHeaderPlane);
+
+  interface CinemaLightboxSlot {
+    group: THREE.Group;
+    posterCanvas: HTMLCanvasElement;
+    posterTex: THREE.CanvasTexture;
+    plateCanvas: HTMLCanvasElement;
+    plateTex: THREE.CanvasTexture;
+  }
+
+  const MAX_LIGHTBOX_SLOTS = 5;
+  const cinemaLightboxSlots: CinemaLightboxSlot[] = [];
+
+  for (let s = 0; s < MAX_LIGHTBOX_SLOTS; s++) {
+    const slotGroup = new THREE.Group();
+    slotGroup.rotation.y = Math.PI / 2;
+    slotGroup.position.set(-10.92, 2.92, -1.2 + s * 1.68);
+
+    // Outer Brushed Gold LED Lightbox Bezel (true 2:3 vertical frame: 1.18m x 1.77m)
+    const goldBezel = new THREE.Mesh(
+      createRoundedPanelGeometry(1.3, 1.89, 0.09, 0.07, 0.018),
+      cinemaBrushedGoldMat
+    );
+    goldBezel.castShadow = true;
+    slotGroup.add(goldBezel);
+
+    // Inner Glowing Warm White LED Backlight Rim
+    const ledRim = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.22, 1.81),
+      new THREE.MeshBasicMaterial({ color: 0xfff5d6 })
+    );
+    ledRim.position.z = 0.047;
+    slotGroup.add(ledRim);
+
+    // Vertical 2:3 Movie Poster Canvas (360 x 540)
+    const pCanvas = document.createElement('canvas');
+    pCanvas.width = 360;
+    pCanvas.height = 540;
+    const pTex = new THREE.CanvasTexture(pCanvas);
+    pTex.colorSpace = THREE.SRGBColorSpace;
+    pTex.anisotropy = 4;
+
+    const posterPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.16, 1.74),
+      new THREE.MeshBasicMaterial({ map: pTex })
+    );
+    posterPlane.position.z = 0.05;
+    slotGroup.add(posterPlane);
+
+    // Brass Nameplate below poster ('기호 N · 영화 제목')
+    const nCanvas = document.createElement('canvas');
+    nCanvas.width = 384;
+    nCanvas.height = 96;
+    const nTex = new THREE.CanvasTexture(nCanvas);
+    nTex.colorSpace = THREE.SRGBColorSpace;
+
+    const plateBack = new THREE.Mesh(
+      createRoundedPanelGeometry(1.26, 0.3, 0.06, 0.05, 0.012),
+      cinemaDarkWalnutMat
+    );
+    plateBack.position.set(0, -1.16, 0.01);
+    slotGroup.add(plateBack);
+
+    const plateFace = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.18, 0.24),
+      new THREE.MeshBasicMaterial({ map: nTex })
+    );
+    plateFace.position.set(0, -1.16, 0.044);
+    slotGroup.add(plateFace);
+
+    cinemaPosterGalleryGroup.add(slotGroup);
+    cinemaLightboxSlots.push({
+      group: slotGroup,
+      posterCanvas: pCanvas,
+      posterTex: pTex,
+      plateCanvas: nCanvas,
+      plateTex: nTex,
+    });
+  }
+
+  // 5) 3D '오늘의 상영 후보 안내 이젤 스탠드' beside Zone 1 Desk (tucked cleanly at X = -8.88, Z = -4.65)
+  const cinemaEaselGroup = new THREE.Group();
+  cinemaEaselGroup.visible = false;
+  cinemaEaselGroup.position.set(-8.88, 0, -4.65);
+  cinemaEaselGroup.rotation.y = 0.36;
+  sceneGroup.add(cinemaEaselGroup);
+
+  const easelLegGeo = new THREE.CylinderGeometry(0.026, 0.032, 1.92, 12);
+  const easelFrontLeftLeg = new THREE.Mesh(easelLegGeo, cinemaDarkWalnutMat);
+  easelFrontLeftLeg.position.set(-0.34, 0.94, 0.14);
+  easelFrontLeftLeg.rotation.z = -0.11;
+  easelFrontLeftLeg.rotation.x = -0.1;
+  easelFrontLeftLeg.castShadow = true;
+  cinemaEaselGroup.add(easelFrontLeftLeg);
+
+  const easelFrontRightLeg = new THREE.Mesh(easelLegGeo, cinemaDarkWalnutMat);
+  easelFrontRightLeg.position.set(0.34, 0.94, 0.14);
+  easelFrontRightLeg.rotation.z = 0.11;
+  easelFrontRightLeg.rotation.x = -0.1;
+  easelFrontRightLeg.castShadow = true;
+  cinemaEaselGroup.add(easelFrontRightLeg);
+
+  const easelRearLeg = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.026, 0.032, 1.88, 12),
+    cinemaDarkWalnutMat
+  );
+  easelRearLeg.position.set(0, 0.91, -0.34);
+  easelRearLeg.rotation.x = 0.28;
+  easelRearLeg.castShadow = true;
+  cinemaEaselGroup.add(easelRearLeg);
+
+  // Brass top hinge cap & horizontal easel ledge tray
+  const easelTopCap = new THREE.Mesh(
+    createRoundedSlabGeometry(0.28, 0.07, 0.14, 0.03, 0.01),
+    cinemaBrushedGoldMat
+  );
+  easelTopCap.position.set(0, 1.86, -0.02);
+  cinemaEaselGroup.add(easelTopCap);
+
+  const easelLedge = new THREE.Mesh(
+    createRoundedSlabGeometry(1.06, 0.055, 0.14, 0.03, 0.01),
+    cinemaBrushedGoldMat
+  );
+  easelLedge.position.set(0, 0.68, 0.17);
+  easelLedge.rotation.x = -0.1;
+  easelLedge.castShadow = true;
+  cinemaEaselGroup.add(easelLedge);
+
+  // Vertical 2:3 Gold-Framed Easel Poster Board (0.94m x 1.32m)
+  const easelBoardBack = new THREE.Mesh(
+    createRoundedPanelGeometry(0.98, 1.36, 0.055, 0.06, 0.015),
+    cinemaBrushedGoldMat
+  );
+  easelBoardBack.position.set(0, 1.36, 0.09);
+  easelBoardBack.rotation.x = -0.1;
+  easelBoardBack.castShadow = true;
+  cinemaEaselGroup.add(easelBoardBack);
+
+  const easelCanvas = document.createElement('canvas');
+  easelCanvas.width = 480;
+  easelCanvas.height = 680;
+  const easelTex = new THREE.CanvasTexture(easelCanvas);
+  easelTex.colorSpace = THREE.SRGBColorSpace;
+
+  const easelBoardFace = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.9, 1.28),
+    new THREE.MeshBasicMaterial({ map: easelTex })
+  );
+  easelBoardFace.position.set(0, 1.36, 0.122);
+  easelBoardFace.rotation.x = -0.1;
+  cinemaEaselGroup.add(easelBoardFace);
+
+  let cinemaGallerySeq = 0;
+  paintCinemaWallAndEaselPosters = (pollTitle: string, candidates: Candidate[]) => {
+    const gSeq = ++cinemaGallerySeq;
+
+    const run = async () => {
+      // A. Paint Left-Wall 2:3 LED Lightboxes
+      const visibleList = candidates.slice(0, MAX_LIGHTBOX_SLOTS);
+      const count = visibleList.length;
+      const spacing = count <= 3 ? 2.05 : count === 4 ? 1.78 : 1.56;
+      const centerZ = 2.15;
+      const startZ = centerZ - ((Math.max(1, count) - 1) * spacing) / 2;
+
+      for (let i = 0; i < MAX_LIGHTBOX_SLOTS; i++) {
+        const slot = cinemaLightboxSlots[i];
+        if (i >= count) {
+          slot.group.visible = false;
+          continue;
+        }
+        slot.group.visible = true;
+        slot.group.position.z = startZ + i * spacing;
+
+        const cand = visibleList[i];
+        const pCtx = slot.posterCanvas.getContext('2d')!;
+        pCtx.fillStyle = '#14111D';
+        pCtx.fillRect(0, 0, 360, 540);
+        await drawCandidateVisualOnCanvas(pCtx, cand, 0, 0, 360, 540, {
+          radius: 0,
+          isCinema: true,
+        });
+        if (gSeq !== cinemaGallerySeq) return;
+        slot.posterTex.needsUpdate = true;
+
+        const nCtx = slot.plateCanvas.getContext('2d')!;
+        nCtx.fillStyle = '#181423';
+        nCtx.fillRect(0, 0, 384, 96);
+        nCtx.strokeStyle = '#D4AF37';
+        nCtx.lineWidth = 4;
+        nCtx.strokeRect(4, 4, 376, 88);
+
+        nCtx.fillStyle = '#F3D27A';
+        nCtx.font = '800 22px "Pretendard", "Noto Sans KR", sans-serif';
+        nCtx.textAlign = 'center';
+        nCtx.textBaseline = 'middle';
+        const partyShort = cand.party
+          ? `기호 ${cand.symbolNumber} · ${cand.party.slice(0, 12)}`
+          : `기호 ${cand.symbolNumber}`;
+        nCtx.fillText(partyShort, 192, 29);
+
+        nCtx.fillStyle = '#FFFFFF';
+        nCtx.font = '900 25px "Pretendard", "Noto Sans KR", sans-serif';
+        const titleShort = cand.title.length > 13 ? `${cand.title.slice(0, 13)}…` : cand.title;
+        nCtx.fillText(titleShort, 192, 65);
+        slot.plateTex.needsUpdate = true;
+      }
+
+      // B. Paint Zone 1 '오늘의 상영 후보 안내' Easel Board (480 x 680)
+      const eCtx = easelCanvas.getContext('2d')!;
+      eCtx.fillStyle = '#161321';
+      eCtx.fillRect(0, 0, 480, 680);
+
+      eCtx.strokeStyle = '#D4AF37';
+      eCtx.lineWidth = 6;
+      eCtx.strokeRect(12, 12, 456, 656);
+
+      eCtx.fillStyle = '#8B1E2F';
+      eCtx.beginPath();
+      eCtx.roundRect(26, 26, 428, 62, 12);
+      eCtx.fill();
+
+      eCtx.fillStyle = '#FFF3C4';
+      eCtx.font = '900 24px "Pretendard", "Noto Sans KR", sans-serif';
+      eCtx.textAlign = 'center';
+      eCtx.textBaseline = 'middle';
+      eCtx.fillText('🎬 오늘의 상영 후보 안내', 240, 57);
+
+      eCtx.fillStyle = '#FFFFFF';
+      eCtx.font = 'bold 22px "Pretendard", "Noto Sans KR", sans-serif';
+      const easelPollT = pollTitle.length > 19 ? `${pollTitle.slice(0, 19)}…` : pollTitle;
+      eCtx.fillText(easelPollT, 240, 116);
+
+      eCtx.strokeStyle = 'rgba(212, 175, 55, 0.35)';
+      eCtx.lineWidth = 2;
+      eCtx.beginPath();
+      eCtx.moveTo(32, 142);
+      eCtx.lineTo(448, 142);
+      eCtx.stroke();
+
+      const easelList = candidates.slice(0, 4);
+      const rowH = 118;
+      for (let idx = 0; idx < easelList.length; idx++) {
+        const c = easelList[idx];
+        const ry = 158 + idx * rowH;
+
+        eCtx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+        eCtx.beginPath();
+        eCtx.roundRect(28, ry, 424, 104, 12);
+        eCtx.fill();
+
+        await drawCandidateVisualOnCanvas(eCtx, c, 40, ry + 8, 58, 88, {
+          radius: 6,
+          isCinema: true,
+        });
+        if (gSeq !== cinemaGallerySeq) return;
+
+        eCtx.strokeStyle = '#D4AF37';
+        eCtx.lineWidth = 1.6;
+        eCtx.strokeRect(40, ry + 8, 58, 88);
+
+        eCtx.textAlign = 'left';
+        eCtx.fillStyle = '#F3D27A';
+        eCtx.font = '800 17px "Pretendard", "Noto Sans KR", sans-serif';
+        const subMeta = c.party ? `기호 ${c.symbolNumber} · ${c.party.slice(0, 13)}` : `기호 ${c.symbolNumber}`;
+        eCtx.fillText(subMeta, 114, ry + 34);
+
+        eCtx.fillStyle = '#FFFFFF';
+        eCtx.font = '900 22px "Pretendard", "Noto Sans KR", sans-serif';
+        const cTitle = c.title.length > 14 ? `${c.title.slice(0, 14)}…` : c.title;
+        eCtx.fillText(cTitle, 114, ry + 70);
+      }
+
+      if (candidates.length > 4) {
+        eCtx.textAlign = 'center';
+        eCtx.fillStyle = '#D4AF37';
+        eCtx.font = '700 17px "Pretendard", "Noto Sans KR", sans-serif';
+        eCtx.fillText(`외 ${candidates.length - 4}편 후보작 상영 투표 진행 중`, 240, 642);
+      } else {
+        eCtx.textAlign = 'center';
+        eCtx.fillStyle = '#C8B9A6';
+        eCtx.font = '600 16px "Pretendard", "Noto Sans KR", sans-serif';
+        eCtx.fillText('1번 교부대에서 본인 확인 후 투표권을 수령하세요', 240, 642);
+      }
+
+      easelTex.needsUpdate = true;
+    };
+
+    void run();
+  };
+
+  const syncSeasonalAndThemeWindows = () => {
+    winterThemeGroup.visible = winterEnabled && !cinemaEnabled;
+    defaultPlantsGroup.visible = !winterEnabled;
+    defaultWindowsGroup.visible = !winterEnabled && !cinemaEnabled;
+    cinemaWindowsGroup.visible = cinemaEnabled;
+  };
+
   const setWinterTheme = (enabled: boolean) => {
-    winterThemeGroup.visible = enabled;
-    defaultPlantsGroup.visible = !enabled;
-    defaultWindowsGroup.visible = !enabled;
+    winterEnabled = enabled;
+    syncSeasonalAndThemeWindows();
   };
 
   const update = (dt: number) => {
@@ -2413,6 +3715,175 @@ export function buildPollingStationEnvironment(): EnvironmentResult {
   stampPad.position.set(0.1, 0.92, 0.08);
   deskZoneGroup.add(stampPad);
 
+  // Cinema Box-Office Desk Props (Miniature 3D Movie Clapperboard & Striped Popcorn Bucket)
+  const cinemaDeskPropsGroup = new THREE.Group();
+  cinemaDeskPropsGroup.visible = false;
+  cinemaDeskPropsGroup.position.set(-1.52, 0.905, 0.18);
+  deskZoneGroup.add(cinemaDeskPropsGroup);
+
+  // 3D Movie Clapperboard (슬레이트)
+  const clapperGroup = new THREE.Group();
+  clapperGroup.rotation.y = 0.28;
+  clapperGroup.rotation.x = -0.22;
+  clapperGroup.position.set(0, 0.08, 0.05);
+
+  const slateCanvas = document.createElement('canvas');
+  slateCanvas.width = 256;
+  slateCanvas.height = 192;
+  const slCtx = slateCanvas.getContext('2d')!;
+  slCtx.fillStyle = '#14151A';
+  slCtx.fillRect(0, 0, 256, 192);
+  slCtx.strokeStyle = '#F8FAFC';
+  slCtx.lineWidth = 4;
+  slCtx.strokeRect(10, 10, 236, 172);
+  slCtx.beginPath();
+  slCtx.moveTo(10, 68);
+  slCtx.lineTo(246, 68);
+  slCtx.moveTo(10, 128);
+  slCtx.lineTo(246, 128);
+  slCtx.moveTo(128, 68);
+  slCtx.lineTo(128, 128);
+  slCtx.stroke();
+  slCtx.fillStyle = '#F3D27A';
+  slCtx.font = '900 24px "Pretendard", sans-serif';
+  slCtx.textAlign = 'center';
+  slCtx.fillText('VOTEVERSE', 128, 46);
+  slCtx.fillStyle = '#FFFFFF';
+  slCtx.font = 'bold 20px "Pretendard", sans-serif';
+  slCtx.fillText('SCENE 1', 68, 104);
+  slCtx.fillText('TAKE 1', 188, 104);
+  slCtx.fillText('CINEMA POLL', 128, 162);
+  const slateTex = new THREE.CanvasTexture(slateCanvas);
+  slateTex.colorSpace = THREE.SRGBColorSpace;
+
+  const slateBody = new THREE.Mesh(
+    createRoundedPanelGeometry(0.3, 0.21, 0.024, 0.02, 0.004),
+    new THREE.MeshStandardMaterial({ color: 0x16181f, roughness: 0.48 })
+  );
+  slateBody.castShadow = true;
+  clapperGroup.add(slateBody);
+
+  const slateFace = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.28, 0.19),
+    new THREE.MeshBasicMaterial({ map: slateTex })
+  );
+  slateFace.position.z = 0.014;
+  clapperGroup.add(slateFace);
+
+  // Diagonal chevron clapper sticks (lower + angled upper hinged stick)
+  const clapStickCanvas = document.createElement('canvas');
+  clapStickCanvas.width = 256;
+  clapStickCanvas.height = 48;
+  const csCtx = clapStickCanvas.getContext('2d')!;
+  csCtx.fillStyle = '#111318';
+  csCtx.fillRect(0, 0, 256, 48);
+  csCtx.fillStyle = '#F8FAFC';
+  for (let s = -1; s < 7; s++) {
+    csCtx.beginPath();
+    csCtx.moveTo(s * 44, 48);
+    csCtx.lineTo(s * 44 + 22, 48);
+    csCtx.lineTo(s * 44 + 40, 0);
+    csCtx.lineTo(s * 44 + 18, 0);
+    csCtx.closePath();
+    csCtx.fill();
+  }
+  const clapStickTex = new THREE.CanvasTexture(clapStickCanvas);
+  clapStickTex.colorSpace = THREE.SRGBColorSpace;
+  const clapStickMat = new THREE.MeshStandardMaterial({ map: clapStickTex, roughness: 0.45 });
+
+  const lowerStick = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.036, 0.026), clapStickMat);
+  lowerStick.position.set(0, 0.123, 0);
+  clapperGroup.add(lowerStick);
+
+  const upperStickPivot = new THREE.Group();
+  upperStickPivot.position.set(-0.145, 0.142, 0);
+  upperStickPivot.rotation.z = 0.26;
+  const upperStick = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.036, 0.026), clapStickMat);
+  upperStick.position.set(0.145, 0.018, 0);
+  upperStickPivot.add(upperStick);
+  clapperGroup.add(upperStickPivot);
+
+  const hingePin = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.012, 0.012, 0.034, 10),
+    cinemaBrushedGoldMat
+  );
+  hingePin.rotation.x = Math.PI / 2;
+  hingePin.position.set(-0.135, 0.138, 0);
+  clapperGroup.add(hingePin);
+  cinemaDeskPropsGroup.add(clapperGroup);
+
+  // 3D Red-White Striped Popcorn Bucket filled with Golden Popcorn
+  const popcornGroup = new THREE.Group();
+  popcornGroup.position.set(0.32, 0, -0.08);
+
+  const bucketCanvas = document.createElement('canvas');
+  bucketCanvas.width = 256;
+  bucketCanvas.height = 128;
+  const bkCtx = bucketCanvas.getContext('2d')!;
+  for (let i = 0; i < 12; i++) {
+    bkCtx.fillStyle = i % 2 === 0 ? '#C81E32' : '#FFFDF7';
+    bkCtx.fillRect(i * (256 / 12), 0, 256 / 12 + 1, 128);
+  }
+  bkCtx.fillStyle = '#181422';
+  bkCtx.beginPath();
+  bkCtx.roundRect(62, 34, 132, 58, 12);
+  bkCtx.fill();
+  bkCtx.strokeStyle = '#D4AF37';
+  bkCtx.lineWidth = 4;
+  bkCtx.stroke();
+  bkCtx.fillStyle = '#F5D77F';
+  bkCtx.font = '900 22px "Pretendard", sans-serif';
+  bkCtx.textAlign = 'center';
+  bkCtx.textBaseline = 'middle';
+  bkCtx.fillText('POPCORN', 128, 64);
+  const bucketTex = new THREE.CanvasTexture(bucketCanvas);
+  bucketTex.colorSpace = THREE.SRGBColorSpace;
+
+  const bucketBody = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.112, 0.082, 0.23, 18),
+    new THREE.MeshStandardMaterial({ map: bucketTex, roughness: 0.58 })
+  );
+  bucketBody.position.y = 0.115;
+  bucketBody.castShadow = true;
+  popcornGroup.add(bucketBody);
+
+  const bucketRim = new THREE.Mesh(
+    new THREE.TorusGeometry(0.112, 0.012, 8, 18),
+    cinemaBrushedGoldMat
+  );
+  bucketRim.rotation.x = Math.PI / 2;
+  bucketRim.position.y = 0.23;
+  popcornGroup.add(bucketRim);
+
+  const kernelMatA = new THREE.MeshStandardMaterial({ color: 0xffe082, roughness: 0.78 });
+  const kernelMatB = new THREE.MeshStandardMaterial({ color: 0xfff3c4, roughness: 0.82 });
+  const kernelCoords: [number, number, number, number][] = [
+    [0, 0.255, 0, 0.048],
+    [-0.052, 0.24, 0.036, 0.04],
+    [0.055, 0.242, 0.032, 0.042],
+    [-0.046, 0.244, -0.044, 0.04],
+    [0.048, 0.238, -0.042, 0.038],
+    [0.005, 0.246, 0.062, 0.038],
+    [-0.066, 0.232, -0.005, 0.036],
+    [0.068, 0.235, -0.004, 0.037],
+    [0.015, 0.278, -0.012, 0.038],
+  ];
+  kernelCoords.forEach(([kx, ky, kz, kr], idx) => {
+    const kMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(kr, 10, 8),
+      idx % 2 === 0 ? kernelMatA : kernelMatB
+    );
+    kMesh.position.set(kx, ky, kz);
+    popcornGroup.add(kMesh);
+  });
+  cinemaDeskPropsGroup.add(popcornGroup);
+
+  const cinemaDeskSignTex = createCinemaSignTexture(
+    '1. TICKET & BALLOT',
+    '본인 확인 · 상영작 투표권 교부',
+    '#8B1E2F'
+  );
+
   sceneGroup.add(deskZoneGroup);
 
   // ========================================================
@@ -2578,8 +4049,70 @@ export function buildPollingStationEnvironment(): EnvironmentResult {
       }
     }
 
+    // Cinema Exclusive 'ON AIR' Vintage Studio Lamp atop each booth
+    const onAirGroup = new THREE.Group();
+    onAirGroup.name = 'cinemaOnAirLamp';
+    onAirGroup.visible = false;
+    onAirGroup.position.set(0, 2.66, 0.5);
+
+    const onAirBracket = new THREE.Mesh(
+      new THREE.BoxGeometry(0.28, 0.06, 0.04),
+      cinemaBrushedGoldMat
+    );
+    onAirBracket.position.set(0, -0.08, -0.01);
+    onAirGroup.add(onAirBracket);
+
+    const onAirHousing = new THREE.Mesh(
+      createRoundedPanelGeometry(0.48, 0.17, 0.09, 0.035, 0.01),
+      cinemaDarkWalnutMat
+    );
+    onAirHousing.castShadow = true;
+    onAirGroup.add(onAirHousing);
+
+    const oaCanvas = document.createElement('canvas');
+    oaCanvas.width = 256;
+    oaCanvas.height = 96;
+    const oaCtx = oaCanvas.getContext('2d')!;
+    oaCtx.fillStyle = '#991B27';
+    oaCtx.fillRect(0, 0, 256, 96);
+    oaCtx.strokeStyle = '#F5D77F';
+    oaCtx.lineWidth = 6;
+    oaCtx.strokeRect(5, 5, 246, 86);
+    oaCtx.fillStyle = '#FFF5D6';
+    oaCtx.font = '900 44px "Pretendard", sans-serif';
+    oaCtx.textAlign = 'center';
+    oaCtx.textBaseline = 'middle';
+    oaCtx.fillText('ON AIR', 128, 50);
+    const oaTex = new THREE.CanvasTexture(oaCanvas);
+    oaTex.colorSpace = THREE.SRGBColorSpace;
+
+    const onAirFace = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.42, 0.13),
+      new THREE.MeshStandardMaterial({
+        map: oaTex,
+        emissive: 0xff5a36,
+        emissiveMap: oaTex,
+        emissiveIntensity: 0.85,
+        roughness: 0.25,
+      })
+    );
+    onAirFace.position.z = 0.048;
+    onAirGroup.add(onAirFace);
+    singleBooth.add(onAirGroup);
+
     return singleBooth;
   };
+
+  const classicBoothSignTex = createSignTexture(
+    '2. 기표소',
+    '비밀투표 보장 (Secret Ballot)',
+    '#5DAE74'
+  );
+  const cinemaBoothSignTex = createCinemaSignTexture(
+    '2. SCREENING BOOTH',
+    '비밀 기표 부스 (Secret Ballot)',
+    '#8B1E2F'
+  );
 
   const booth1 = createSingleBooth(-1.0);
   const booth2 = createSingleBooth(1.0);
@@ -2747,6 +4280,35 @@ export function buildPollingStationEnvironment(): EnvironmentResult {
   boxSignFace.position.set(0, 1.9, -0.285);
   boxZoneGroup.add(boxSignFace);
 
+  // Cinema Burgundy & Gold Ballot Box Decal Texture
+  const cinemaBallotCanvas = document.createElement('canvas');
+  cinemaBallotCanvas.width = 512;
+  cinemaBallotCanvas.height = 256;
+  const cbCtx = cinemaBallotCanvas.getContext('2d')!;
+  cbCtx.fillStyle = '#171321';
+  cbCtx.beginPath();
+  cbCtx.roundRect(8, 8, 496, 240, 32);
+  cbCtx.fill();
+  cbCtx.strokeStyle = '#D4AF37';
+  cbCtx.lineWidth = 10;
+  cbCtx.stroke();
+  cbCtx.fillStyle = '#F5D77F';
+  cbCtx.font = 'bold 68px "Pretendard", "Noto Sans KR", sans-serif';
+  cbCtx.textAlign = 'center';
+  cbCtx.textBaseline = 'middle';
+  cbCtx.fillText('투  표  함', 256, 100);
+  cbCtx.fillStyle = '#E2E8F0';
+  cbCtx.font = '700 26px "Pretendard", sans-serif';
+  cbCtx.fillText('CINEMA BALLOT BOX', 256, 178);
+  const cinemaBallotTex = new THREE.CanvasTexture(cinemaBallotCanvas);
+  cinemaBallotTex.colorSpace = THREE.SRGBColorSpace;
+
+  const cinemaBoxSignTex = createCinemaSignTexture(
+    '3. BALLOT BOX',
+    '상영작 투표용지를 투입구에 넣어주세요',
+    '#8B1E2F'
+  );
+
   // Slim wooden rear sign posts down to table
   [-0.5, 0.5].forEach((sx) => {
     const signPost = new THREE.Mesh(
@@ -2836,6 +4398,18 @@ export function buildPollingStationEnvironment(): EnvironmentResult {
   bbHeaderFace.position.set(0, 3.64, 0.036);
   billboardGroup.add(bbHeaderFace);
 
+  const cinemaBbHeaderTex = createCinemaSignTexture(
+    '4. BOX OFFICE 집계',
+    '실시간 상영작 득표 현황',
+    '#8B1E2F'
+  );
+
+  // Cinema Marquee Bulb Perimeter around Zone 4 Box Office Screen
+  const cinemaBillboardMarqueeGroup = new THREE.Group();
+  cinemaBillboardMarqueeGroup.visible = false;
+  addMarqueeBulbsAroundRect(cinemaBillboardMarqueeGroup, 0, 2.3, 0.125, 1.77, 1.07, 13, 8);
+  billboardGroup.add(cinemaBillboardMarqueeGroup);
+
   sceneGroup.add(billboardGroup);
 
   // ========================================================
@@ -2924,21 +4498,28 @@ export function buildPollingStationEnvironment(): EnvironmentResult {
     isClosed = false,
     options?: { hideResults?: boolean; scheduledDeadlineText?: string }
   ) => {
+    lastBillboardArgs = { results, totalVotes, pollTitle, isClosed, options };
     const isSealed = Boolean(options?.hideResults && !isClosed);
 
-    // Deep warm navy display backdrop
-    bCtx.fillStyle = '#1B253E';
+    // Deep warm navy display backdrop (or luxury theater ebony-crimson in cinema mode)
+    bCtx.fillStyle = cinemaEnabled ? '#14111D' : '#1B253E';
     bCtx.fillRect(0, 0, 1024, 640);
 
     // Soft rounded inner frame glow
-    bCtx.strokeStyle = isSealed ? 'rgba(246, 198, 103, 0.34)' : 'rgba(182, 206, 240, 0.18)';
+    bCtx.strokeStyle = cinemaEnabled
+      ? 'rgba(212, 175, 55, 0.55)'
+      : isSealed
+      ? 'rgba(246, 198, 103, 0.34)'
+      : 'rgba(182, 206, 240, 0.18)';
     bCtx.lineWidth = 4;
     bCtx.beginPath();
     bCtx.roundRect(18, 18, 988, 604, 24);
     bCtx.stroke();
 
     // Subtle soft dot-grid feel
-    bCtx.strokeStyle = 'rgba(165, 198, 245, 0.06)';
+    bCtx.strokeStyle = cinemaEnabled
+      ? 'rgba(212, 175, 55, 0.07)'
+      : 'rgba(165, 198, 245, 0.06)';
     bCtx.lineWidth = 1;
     for (let y = 96; y < 608; y += 44) {
       bCtx.beginPath();
@@ -2948,25 +4529,41 @@ export function buildPollingStationEnvironment(): EnvironmentResult {
     }
 
     // Header Title (Warm cream + pastel amber live badge)
-    bCtx.fillStyle = isClosed ? '#7AD3A4' : '#F6C667';
+    bCtx.fillStyle = isClosed ? '#7AD3A4' : cinemaEnabled ? '#D4AF37' : '#F6C667';
     bCtx.beginPath();
     bCtx.arc(58, 56, 10, 0, Math.PI * 2);
     bCtx.fill();
 
-    bCtx.fillStyle = '#FFF7EB';
+    bCtx.fillStyle = cinemaEnabled ? '#FFF5D6' : '#FFF7EB';
     bCtx.font = 'bold 30px "Pretendard", "Noto Sans KR", sans-serif';
     bCtx.textAlign = 'left';
     bCtx.textBaseline = 'middle';
-    const headerTitle = pollTitle ? pollTitle : '실시간 개표 현황 (LIVE TALLY)';
-    bCtx.fillText(headerTitle.length > 24 ? headerTitle.slice(0, 24) + '...' : headerTitle, 80, 56);
+    const rawHeader = pollTitle
+      ? cinemaEnabled
+        ? `🎬 BOX OFFICE · ${pollTitle}`
+        : pollTitle
+      : cinemaEnabled
+      ? '🎬 BOX OFFICE 실시간 집계'
+      : '실시간 개표 현황 (LIVE TALLY)';
+    bCtx.fillText(rawHeader.length > 25 ? rawHeader.slice(0, 25) + '...' : rawHeader, 80, 56);
 
-    bCtx.fillStyle = isClosed ? '#7AD3A4' : isSealed ? '#F6C667' : '#C7D6EE';
+    bCtx.fillStyle = isClosed
+      ? '#7AD3A4'
+      : isSealed
+      ? '#F6C667'
+      : cinemaEnabled
+      ? '#F3D27A'
+      : '#C7D6EE';
     bCtx.font = '600 22px "Pretendard", "Noto Sans KR", sans-serif';
     bCtx.textAlign = 'right';
     const statusLabel = isClosed
-      ? '개표 완료 (100%)'
+      ? cinemaEnabled
+        ? '상영작 확정 (100%)'
+        : '개표 완료 (100%)'
       : isSealed
       ? '🔒 비밀 개표 진행 중'
+      : cinemaEnabled
+      ? 'BOX OFFICE 실시간 집계'
       : '실시간 집계 중';
     bCtx.fillText(
       isSealed ? `총 참여: ${totalVotes}명  |  ${statusLabel}` : `총 투표: ${totalVotes}표  |  ${statusLabel}`,
@@ -2974,8 +4571,10 @@ export function buildPollingStationEnvironment(): EnvironmentResult {
       56
     );
 
-    // Warm navy divider
-    bCtx.strokeStyle = 'rgba(205, 222, 248, 0.18)';
+    // Warm navy / gold divider
+    bCtx.strokeStyle = cinemaEnabled
+      ? 'rgba(212, 175, 55, 0.28)'
+      : 'rgba(205, 222, 248, 0.18)';
     bCtx.lineWidth = 2;
     bCtx.beginPath();
     bCtx.moveTo(44, 88);
@@ -3073,8 +4672,10 @@ export function buildPollingStationEnvironment(): EnvironmentResult {
       return;
     }
 
-    // Vivid Pastel Bar Graph Palette (pops clearly on deep navy)
-    const pastelBars = ['#F48B94', '#7EB8F0', '#7AD3A4', '#F5CA73', '#BCA2F2'];
+    // Vivid Pastel Bar Graph Palette (or Gold/Crimson Box Office Palette in cinema mode)
+    const pastelBars = cinemaEnabled
+      ? ['#F5C451', '#E11D48', '#A78BFA', '#38BDF8', '#34D399']
+      : ['#F48B94', '#7EB8F0', '#7AD3A4', '#F5CA73', '#BCA2F2'];
     const count = Math.max(1, results.length);
     const rowHeight = Math.min(130, 505 / count);
 
@@ -3109,12 +4710,12 @@ export function buildPollingStationEnvironment(): EnvironmentResult {
       bCtx.font = 'bold 28px "Pretendard", monospace';
       bCtx.fillText(`${item.percent}%`, 844, topY + 21);
 
-      bCtx.fillStyle = '#B8C7E0';
+      bCtx.fillStyle = cinemaEnabled ? '#D6CBB8' : '#B8C7E0';
       bCtx.font = '600 20px "Pretendard", sans-serif';
       bCtx.fillText(`(${item.votes}표)`, 972, topY + 21);
 
       // Rounded Pill Bar Track
-      bCtx.fillStyle = '#2A3859';
+      bCtx.fillStyle = cinemaEnabled ? '#262033' : '#2A3859';
       bCtx.beginPath();
       bCtx.roundRect(114, barY, 858, barH, barH / 2);
       bCtx.fill();
@@ -3299,6 +4900,8 @@ export function buildPollingStationEnvironment(): EnvironmentResult {
     leftWinterWindow,
     leftWindowGarland,
     leftWreath,
+    cinemaWindowsGroup,
+    cinemaPosterGalleryGroup,
   ]);
 
   const backWallAssembly = buildCutawayAssembly([
@@ -3316,10 +4919,193 @@ export function buildPollingStationEnvironment(): EnvironmentResult {
     bannerGarland,
     backWindowGarland,
     backWreath,
+    cinemaBackWallGroup,
   ]);
 
   const rightCornerAssembly = buildCutawayAssembly([cornerMintPartition]);
   const exitDoorAssembly = buildCutawayAssembly([exitDoorGroup]);
+
+  // Helper to update cloned or direct MeshStandardMaterial safely after buildCutawayAssembly
+  const mutateStdMesh = (
+    mesh: THREE.Mesh,
+    opts: {
+      colorHex?: number;
+      roughness?: number;
+      metalness?: number;
+      map?: THREE.Texture | null;
+    }
+  ) => {
+    const mat = mesh.material;
+    if (mat instanceof THREE.MeshStandardMaterial) {
+      if (opts.colorHex !== undefined) mat.color.setHex(opts.colorHex);
+      if (opts.roughness !== undefined) mat.roughness = opts.roughness;
+      if (opts.metalness !== undefined) mat.metalness = opts.metalness;
+      if (opts.map !== undefined) {
+        mat.map = opts.map;
+        mat.needsUpdate = true;
+      }
+    }
+  };
+
+  const setCinemaTheme = (enabled: boolean) => {
+    const changed = cinemaEnabled !== enabled;
+    cinemaEnabled = enabled;
+
+    // 1. Floor, Classic Mats & Burgundy Red Carpet
+    floorMat.map = enabled ? cinemaFloorTexture : floorTexture;
+    floorMat.roughness = enabled ? 0.62 : 0.72;
+    floorMat.needsUpdate = true;
+
+    matBorder.visible = !enabled;
+    centralMatMesh.visible = !enabled;
+    pathMesh.visible = !enabled;
+    cinemaCarpetGroup.visible = enabled;
+
+    // 2. Boundary Walls, Wainscoting, Brass Moldings & Curtains/Windows/Poster Gallery
+    mutateStdMesh(backWall, {
+      colorHex: enabled ? 0x1d2233 : 0xf4ece1,
+      roughness: enabled ? 0.9 : 0.88,
+    });
+    mutateStdMesh(leftWall, {
+      colorHex: enabled ? 0x1d2233 : 0xf4ece1,
+      roughness: enabled ? 0.9 : 0.88,
+    });
+    mutateStdMesh(backWainscot, {
+      map: enabled ? cinemaBackWainscotTex : classicBackWainscotTex,
+      roughness: enabled ? 0.68 : 0.74,
+    });
+    mutateStdMesh(leftWainscot, {
+      map: enabled ? cinemaLeftWainscotTex : classicLeftWainscotTex,
+      roughness: enabled ? 0.68 : 0.74,
+    });
+
+    const moldingOpts = enabled
+      ? { colorHex: 0xc9a24b, roughness: 0.36, metalness: 0.58 }
+      : { colorHex: 0xcba175, roughness: 0.72, metalness: 0.0 };
+    mutateStdMesh(backChairRail, moldingOpts);
+    mutateStdMesh(leftChairRail, moldingOpts);
+    mutateStdMesh(bb1, moldingOpts);
+    mutateStdMesh(bb2, moldingOpts);
+    mutateStdMesh(flagBackFrame, moldingOpts);
+    mutateStdMesh(
+      bannerBackFrame,
+      enabled
+        ? { colorHex: 0xc9a24b, roughness: 0.35, metalness: 0.6 }
+        : { colorHex: 0xdfbc92, roughness: 0.68, metalness: 0.0 }
+    );
+
+    // Hide pastel room partitions in cinema mode so velvet curtains & LED poster lightboxes shine cleanly
+    mintPartition.visible = !enabled;
+    lavenderPartition.visible = !enabled;
+    peachPartition.visible = !enabled;
+    butterPartition.visible = !enabled;
+    cornerMintPartition.visible = !enabled;
+
+    cinemaBackWallGroup.visible = enabled;
+    cinemaPosterGalleryGroup.visible = enabled;
+    cinemaEaselGroup.visible = enabled;
+    syncSeasonalAndThemeWindows();
+
+    // Central Floor Poster Frame finish
+    mutateStdMesh(
+      floorPosterOuterFrame,
+      enabled
+        ? { colorHex: 0xd4af37, roughness: 0.38, metalness: 0.58 }
+        : { colorHex: 0xd9b68c, roughness: 0.78, metalness: 0.0 }
+    );
+    mutateStdMesh(
+      floorPosterInnerFrame,
+      enabled
+        ? { colorHex: 0x1b1726, roughness: 0.85, metalness: 0.0 }
+        : { colorHex: 0xfffbf3, roughness: 0.85, metalness: 0.0 }
+    );
+
+    // 3. Shared Furniture Materials & 4-Stage Cinema Details
+    lightOakMat.color.setHex(enabled ? 0x2e2431 : 0xdfbc92);
+    lightOakMat.roughness = enabled ? 0.54 : 0.68;
+    mediumOakMat.color.setHex(enabled ? 0xc9a24b : 0xcba175);
+    mediumOakMat.roughness = enabled ? 0.38 : 0.72;
+    mediumOakMat.metalness = enabled ? 0.52 : 0.0;
+
+    warmCreamMat.color.setHex(enabled ? 0x1c1a27 : 0xfaf4eb);
+    softSandFrameMat.color.setHex(enabled ? 0x352a38 : 0xefe3d2);
+    pastelMintMat.color.setHex(enabled ? 0xd4af37 : 0xb6dec6);
+    pastelMintMat.metalness = enabled ? 0.58 : 0.0;
+    pastelMintMat.roughness = enabled ? 0.36 : 0.84;
+
+    // Zone 1 Desk Sign & Cinema Props (Clapperboard + Popcorn)
+    cinemaDeskPropsGroup.visible = enabled;
+    mutateStdMesh(deskSignFace, { map: enabled ? cinemaDeskSignTex : deskSignTex });
+
+    // Zone 2 Booth Burgundy Velvet Curtains, Sign & 'ON AIR' Mood Lamps
+    curtainMatA.color.setHex(enabled ? 0x8b1e2f : 0xe7d7c2);
+    curtainMatB.color.setHex(enabled ? 0x691321 : 0xddcab2);
+    [booth1, booth2].forEach((bGroup) => {
+      bGroup.traverse((child) => {
+        if (child.name === 'cinemaOnAirLamp') {
+          child.visible = enabled;
+        }
+        if (
+          child instanceof THREE.Mesh &&
+          child.material instanceof THREE.MeshStandardMaterial &&
+          (child.material.map === classicBoothSignTex ||
+            child.material.map === cinemaBoothSignTex ||
+            (child.geometry instanceof THREE.PlaneGeometry &&
+              Math.abs(child.position.y - 2.38) < 0.02))
+        ) {
+          child.material.map = enabled ? cinemaBoothSignTex : classicBoothSignTex;
+          child.material.needsUpdate = true;
+        }
+      });
+    });
+
+    // Zone 3 Ballot Box Burgundy & Brushed Gold Styling
+    sageGreenMat.color.setHex(enabled ? 0x8b1e2f : 0x5dae74);
+    sageGreenMat.roughness = enabled ? 0.58 : 0.76;
+    topPanelMat.color.setHex(enabled ? 0xd4af37 : 0xfbf8f3);
+    topPanelMat.metalness = enabled ? 0.55 : 0.0;
+    topPanelMat.roughness = enabled ? 0.34 : 0.72;
+    if (ballotDecal.material instanceof THREE.MeshBasicMaterial) {
+      ballotDecal.material.map = enabled ? cinemaBallotTex : ballotTex;
+      ballotDecal.material.needsUpdate = true;
+    }
+    mutateStdMesh(boxSignFace, { map: enabled ? cinemaBoxSignTex : boxSignTex });
+
+    // Zone 4 Box Office Billboard Marquee Bulbs & Header Plaque
+    deepNavyFrameMat.color.setHex(enabled ? 0x16131f : 0x1f2a44);
+    cinemaBillboardMarqueeGroup.visible = enabled;
+    mutateStdMesh(bbHeaderFace, { map: enabled ? cinemaBbHeaderTex : bbHeaderTex });
+
+    // Exit Door Frame & Trim
+    mutateStdMesh(
+      exitFrame,
+      enabled
+        ? { colorHex: 0x2e2431, roughness: 0.52, metalness: 0.08 }
+        : { colorHex: 0xdfbc92, roughness: 0.68, metalness: 0.0 }
+    );
+    mutateStdMesh(doorMullion, moldingOpts);
+    mutateStdMesh(
+      exitSignBack,
+      enabled
+        ? { colorHex: 0xc9a24b, roughness: 0.36, metalness: 0.55 }
+        : { colorHex: 0xdfbc92, roughness: 0.68, metalness: 0.0 }
+    );
+
+    // Repaint dynamic canvases immediately when theme changes
+    if (changed) {
+      updateBannerTitle(lastBannerArgs.title, lastBannerArgs.sub);
+      updateElectionPosterWall(lastPosterArgs.pollTitle, lastPosterArgs.candidates);
+      if (lastBillboardArgs) {
+        updateBillboardTexture(
+          lastBillboardArgs.results,
+          lastBillboardArgs.totalVotes,
+          lastBillboardArgs.pollTitle,
+          lastBillboardArgs.isClosed,
+          lastBillboardArgs.options
+        );
+      }
+    }
+  };
 
   const applyAssemblyFactor = (
     assembly: CutawayWallAssembly,
@@ -3456,6 +5242,7 @@ export function buildPollingStationEnvironment(): EnvironmentResult {
     updateBannerTitle,
     updateElectionPosterWall,
     setWinterTheme,
+    setCinemaTheme,
     updateWallCutaway,
     update,
     ballotBoxMesh,

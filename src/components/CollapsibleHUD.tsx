@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { StationZone, ResultVisibility, normalizeResultVisibility } from '../types';
+import { StationZone, ResultVisibility, PollTheme, normalizeResultVisibility } from '../types';
 import { EmoteId } from '../scene/avatar';
 import {
   formatClosedDateTimeKorean,
@@ -20,6 +20,7 @@ import {
   Layers,
   TimerOff,
   BarChart3,
+  Link2,
 } from 'lucide-react';
 
 interface CollapsibleHUDProps {
@@ -38,7 +39,10 @@ interface CollapsibleHUDProps {
   onToggleMute: () => void;
   nickname: string;
   pollTitle?: string;
+  pollTheme?: PollTheme;
   onOpenLobby?: () => void;
+  onCopyInviteLink?: () => void;
+  onOpenAvatarChange?: () => void;
   totalVoters?: number;
   maxVoters?: number;
   isOfficial?: boolean;
@@ -76,7 +80,10 @@ export const CollapsibleHUD: React.FC<CollapsibleHUDProps> = ({
   onToggleMute,
   nickname,
   pollTitle,
+  pollTheme = 'classic',
   onOpenLobby,
+  onCopyInviteLink,
+  onOpenAvatarChange,
   totalVoters,
   maxVoters,
   isOfficial,
@@ -159,7 +166,7 @@ export const CollapsibleHUD: React.FC<CollapsibleHUDProps> = ({
                   : `${currentStep}/4 ${steps[currentStep - 1]?.title || ''}`}
               </span>
               <span className="text-[11px] sm:text-xs font-bold text-white truncate min-w-0">
-                {pollTitle || '보트버스 VOTEVERSE'}
+                {pollTheme === 'cinema' ? `🎬 ${pollTitle || '시네마 투표소'}` : pollTitle || '보트버스 VOTEVERSE'}
               </span>
             </div>
 
@@ -172,6 +179,37 @@ export const CollapsibleHUD: React.FC<CollapsibleHUDProps> = ({
                 />
                 <span>실시간 {onlineCount}명</span>
               </span>
+
+              {onOpenAvatarChange && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    sounds.playClick();
+                    onOpenAvatarChange();
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 sm:py-1 rounded-full bg-slate-800 hover:bg-amber-500/25 border border-slate-600/90 hover:border-amber-400/50 text-[10px] sm:text-[11px] font-bold text-amber-200 hover:text-white transition cursor-pointer whitespace-nowrap shrink-0"
+                  title="현재 위치에서 내 아바타 및 닉네임 변경"
+                >
+                  <span aria-hidden="true">🎭</span>
+                  <span className="sm:hidden">아바타</span>
+                  <span className="hidden sm:inline">아바타 변경</span>
+                </button>
+              )}
+
+              {onCopyInviteLink && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    sounds.playClick();
+                    onCopyInviteLink();
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 sm:py-1 rounded-full bg-slate-800 hover:bg-sky-500/25 border border-slate-600/90 hover:border-sky-400/50 text-[10px] sm:text-[11px] font-bold text-sky-300 hover:text-white transition cursor-pointer whitespace-nowrap shrink-0"
+                  title="이 투표소 초대 링크 복사"
+                >
+                  <Link2 className="w-3 h-3 text-sky-400 shrink-0" />
+                  <span className="hidden sm:inline">초대 링크</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -199,7 +237,7 @@ export const CollapsibleHUD: React.FC<CollapsibleHUDProps> = ({
                   <span className="inline-flex items-center justify-center w-4 h-4 sm:w-5 sm:h-5 rounded-md bg-rose-500/20 border border-rose-500/50 text-rose-400 font-black text-[10px] sm:text-[11px] shrink-0">
                     卜
                   </span>
-                  <span className="font-extrabold text-white text-[11px] sm:text-sm whitespace-nowrap shrink-0 tracking-tight">
+                  <span className="font-extrabold text-white text-[11px] sm:text-sm whitespace-nowrap shrink-0 tracking-tight hidden min-[430px]:inline">
                     <span className="sm:hidden">보트버스</span>
                     <span className="hidden sm:inline">보트버스 VOTEVERSE</span>
                   </span>
@@ -216,15 +254,18 @@ export const CollapsibleHUD: React.FC<CollapsibleHUDProps> = ({
                   >
                     <span>
                       {isOfficial
-                        ? `제${activeChannelIndex}투표소 ·`
-                        : `${totalVoters ?? 0}/${maxVoters || 100}명 ·`}
+                        ? `제${activeChannelIndex}투표소`
+                        : `${totalVoters ?? 0}/${maxVoters || 100}명`}
                     </span>
                     <span
                       className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                         isRealtimeConnected ? 'bg-emerald-400' : 'bg-amber-400'
                       }`}
                     />
-                    <span className="text-emerald-300">실시간 {onlineCount}명</span>
+                    <span className="text-emerald-300">
+                      <span className="hidden min-[400px]:inline">실시간 </span>
+                      {onlineCount}명
+                    </span>
                   </span>
 
                   {/* Desktop Detailed Badges */}
@@ -267,6 +308,39 @@ export const CollapsibleHUD: React.FC<CollapsibleHUDProps> = ({
 
                 {/* Right Action Buttons (Compact Single Line) */}
                 <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 flex-nowrap ml-auto">
+                  {onOpenAvatarChange && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sounds.playClick();
+                        onOpenAvatarChange();
+                      }}
+                      className="flex items-center gap-1 px-1.5 sm:px-2.5 py-0.5 sm:py-1 rounded-full bg-slate-800/95 border border-amber-400/45 hover:border-amber-300 hover:bg-amber-500/20 text-amber-200 hover:text-white font-bold transition cursor-pointer text-[10px] sm:text-xs whitespace-nowrap shrink-0"
+                      title="현재 위치에서 내 아바타 및 닉네임 변경"
+                    >
+                      <span aria-hidden="true" className="text-[11px] sm:text-xs leading-none">
+                        🎭
+                      </span>
+                      <span className="sm:hidden">아바타</span>
+                      <span className="hidden sm:inline">아바타 변경</span>
+                    </button>
+                  )}
+
+                  {onCopyInviteLink && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sounds.playClick();
+                        onCopyInviteLink();
+                      }}
+                      className="flex items-center gap-1 px-1.5 sm:px-2.5 py-0.5 sm:py-1 rounded-full bg-slate-800/95 border border-slate-600/90 hover:border-sky-400/50 hover:bg-sky-500/20 text-sky-200 hover:text-white font-bold transition cursor-pointer text-[10px] sm:text-xs whitespace-nowrap shrink-0"
+                      title="현재 투표소 초대 링크 복사"
+                    >
+                      <Link2 className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-sky-400 shrink-0" />
+                      <span>초대 링크</span>
+                    </button>
+                  )}
+
                   {onOpenLobby && (
                     <button
                       type="button"
@@ -274,12 +348,11 @@ export const CollapsibleHUD: React.FC<CollapsibleHUDProps> = ({
                         sounds.playClick();
                         onOpenLobby();
                       }}
-                      className="flex items-center gap-1 px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full bg-sky-500/20 border border-sky-400/40 text-sky-200 font-bold hover:bg-sky-500/30 transition cursor-pointer text-[10px] sm:text-xs whitespace-nowrap shrink-0"
-                      title="다른 투표소 안건 선택 로비로 이동"
+                      className="flex items-center gap-1 px-1.5 sm:px-2.5 py-0.5 sm:py-1 rounded-full bg-sky-500/20 border border-sky-400/40 text-sky-200 font-bold hover:bg-sky-500/30 transition cursor-pointer text-[10px] sm:text-xs whitespace-nowrap shrink-0"
+                      title="전체 투표소 목록 로비로 이동"
                     >
                       <Vote className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
-                      <span className="sm:hidden">다른 투표소</span>
-                      <span className="hidden sm:inline">다른 투표소 가기</span>
+                      <span>다른 투표소</span>
                     </button>
                   )}
 
@@ -311,8 +384,12 @@ export const CollapsibleHUD: React.FC<CollapsibleHUDProps> = ({
               {/* Active Poll Title Strip (Always readable without truncation on mobile & PC) */}
               {pollTitle && (
                 <div className="mt-1 sm:mt-1.5 px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-lg bg-slate-800/75 border border-slate-700/70 flex items-start gap-1.5">
-                  <span className="text-[10px] sm:text-[11px] font-bold text-sky-400 shrink-0">
-                    현재 안건
+                  <span
+                    className={`text-[10px] sm:text-[11px] font-bold shrink-0 ${
+                      pollTheme === 'cinema' ? 'text-amber-300' : 'text-sky-400'
+                    }`}
+                  >
+                    {pollTheme === 'cinema' ? '🎬 시네마 특별관' : '현재 안건'}
                   </span>
                   <span className="text-[11px] sm:text-xs font-bold text-white whitespace-normal break-keep break-words leading-snug">
                     {pollTitle}

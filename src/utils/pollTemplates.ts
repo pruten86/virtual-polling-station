@@ -1,9 +1,21 @@
-export type PollTemplateId = 'food' | 'schedule' | 'hobby' | 'balance' | 'leader';
+import { PollTheme } from '../types';
+import { CinemaPresetPosterKey, getCinemaPresetPosterDataUrl } from './candidateImage';
+
+export type ClassicPollTemplateId = 'food' | 'schedule' | 'hobby' | 'balance' | 'leader';
+export type CinemaPollTemplateId =
+  | 'cinema_today_3'
+  | 'cinema_friday'
+  | 'cinema_cinetalk'
+  | 'cinema_masterpiece'
+  | 'cinema_midnight';
+
+export type PollTemplateId = ClassicPollTemplateId | CinemaPollTemplateId;
 
 export interface PollTemplateChoice {
   title: string;
   party: string;
   subtitle: string;
+  posterPresetKey?: CinemaPresetPosterKey;
 }
 
 export interface PollTemplatePreset {
@@ -12,7 +24,175 @@ export interface PollTemplatePreset {
   label: string;
   pollTitle: string;
   pollDescription: string;
+  theme?: PollTheme;
   choices: PollTemplateChoice[];
+}
+
+export const CINEMA_TAG_SUGGESTIONS: string[] = [
+  '여운가득명작',
+  '토론맛집',
+  '몰입감최고',
+  '호불호제로',
+  '연기력폭발',
+];
+
+export const FEATURED_TOLERANCE_CINEMA_TEMPLATE: PollTemplatePreset = {
+  id: 'cinema_today_3',
+  badge: '🌟',
+  label: '오늘 번개 영화 3편',
+  theme: 'cinema',
+  pollTitle: '[인문스테디-똘레랑스] 번개 영화모임 상영작 투표',
+  pollDescription:
+    "모임과 뒤풀이에서 언급된 작품 중 이번 영화 번개에서 함께 보고 이야기 나누고 싶은 영화에 소중한 한 표('卜')를 찍어주세요!",
+  choices: [
+    {
+      title: '가능한 사랑 (2026)',
+      party: '이창동 감독 · 드라마',
+      subtitle:
+        '해고 노동자 부부가 다큐멘터리 촬영에 응하며 감독 부부와 얽히는 이야기. 서로 다른 삶의 조건 속에서 이해와 사랑이 과연 가능한지 묻는 신작 (전도연·설경구·조인성·조여정)',
+      posterPresetKey: 'possible_love',
+    },
+    {
+      title: '헤어질 결심 (2022)',
+      party: '박찬욱 감독 · 미스터리 멜로',
+      subtitle:
+        '산 정상 추락 변사 사건을 맡은 형사 해준(박해일)이 사망자의 아내 서래(탕웨이)를 만나 의심과 관심을 동시에 품게 되는 서스펜스 멜로. 여운 짙은 대사로 감상 후 대화 나누기 좋은 작품',
+      posterPresetKey: 'decision_to_leave',
+    },
+    {
+      title: '사랑의 블랙홀 (1993)',
+      party: '로맨틱 코미디 · 타임루프',
+      subtitle:
+        '자고 일어나면 매일 똑같은 날, 똑같은 장소에서 눈을 뜨는 기상캐스터가 반복되는 하루 속에서 삶의 태도와 진정한 사랑을 깨달아가는 유쾌하고 철학적인 명작 (빌 머레이·앤디 맥도웰)',
+      posterPresetKey: 'groundhog_day',
+    },
+  ],
+};
+
+export const CINEMA_POLL_TEMPLATES: PollTemplatePreset[] = [
+  FEATURED_TOLERANCE_CINEMA_TEMPLATE,
+  {
+    id: 'cinema_friday',
+    badge: '🍿',
+    label: '금요 시네마 번개',
+    theme: 'cinema',
+    pollTitle: '이번 주 금요 시네마 번개 상영작 투표',
+    pollDescription:
+      '퇴근 후 팝콘과 함께 가볍고 즐겁게 몰입할 주말·저녁 대중 흥행작에 소중한 한 표를 찍어주세요!',
+    choices: [
+      {
+        title: '라라랜드 (2016)',
+        party: '데이미언 셔젤 감독 · 뮤지컬 로맨스',
+        subtitle:
+          '꿈을 좇는 청춘들의 반짝이는 사계절과 황홀한 OST! 함께 보고 나면 기분까지 설레는 감성 흥행작',
+      },
+      {
+        title: '인터스텔라 (2014)',
+        party: '크리스토퍼 놀란 감독 · SF 드라마',
+        subtitle:
+          '우주와 시간 너머 가족의 사랑을 그린 압도적 스케일의 SF 대작. 함께 관람할수록 감동이 배가 되는 작품',
+      },
+      {
+        title: '기생충 (2019)',
+        party: '봉준호 감독 · 블랙코미디 드라마',
+        subtitle:
+          '전혀 다른 두 가족의 만남이 예측 불허의 사건으로 번지는 촌철살인 스토리. 한순간도 눈을 뗄 수 없는 몰입감',
+      },
+    ],
+  },
+  {
+    id: 'cinema_cinetalk',
+    badge: '💬',
+    label: '씨네토크·인문모임',
+    theme: 'cinema',
+    pollTitle: '이달의 씨네토크 · 인문 영화모임 상영작 선정',
+    pollDescription:
+      '상영 후 진한 여운과 질문을 함께 나누며 깊이 있는 대화를 이어갈 작품을 골라주세요.',
+    choices: [
+      {
+        title: '드라이브 마이 카 (2021)',
+        party: '하마구치 류스케 감독 · 드라마',
+        subtitle:
+          '상실을 품은 연출가와 과묵한 전속 드라이버가 달리는 차 안에서 서로의 상처를 마주하는 고요하고 깊은 치유극',
+      },
+      {
+        title: '애프터썬 (2022)',
+        party: '샬롯 웰스 감독 · 성장 드라마',
+        subtitle:
+          '오래된 캠코더 테이프 속 젊은 아빠와 보낸 여름 휴가를 되짚으며 기억과 사랑의 결을 섬세하게 응시하는 수작',
+      },
+      {
+        title: '패스트 라이브즈 (2023)',
+        party: '셀린 송 감독 · 드라마 멜로',
+        subtitle:
+          '어린 시절 헤어진 두 사람이 24년 만에 재회하며 인연과 삶의 선택을 되돌아보는 아련하고 지적인 드라마',
+      },
+    ],
+  },
+  {
+    id: 'cinema_masterpiece',
+    badge: '🎞️',
+    label: '인생 명작 재상영전',
+    theme: 'cinema',
+    pollTitle: '극장 스크린으로 다시 보는 인생 명작 재상영전',
+    pollDescription:
+      '언제 다시 봐도 가슴 뛰는 올타임 명작 중 이번 모임에서 함께 관람할 작품을 뽑아주세요!',
+    choices: [
+      {
+        title: '쇼생크 탈출 (1994)',
+        party: '프랭크 다라본트 감독 · 휴먼 드라마',
+        subtitle:
+          '절망 속에서도 희망과 자유를 포기하지 않는 두 남자의 깊은 우정. 시대를 초월해 최고의 감동을 주는 불멸의 명작',
+      },
+      {
+        title: '트루먼 쇼 (1998)',
+        party: '피터 위어 감독 · 드라마 코미디',
+        subtitle:
+          '자신의 삶 전체가 24시간 생중계 쇼였다는 진실을 마주한 남자의 용기 있는 발걸음. 유쾌하고도 묵직한 철학적 메시지',
+      },
+      {
+        title: '비포 선라이즈 (1995)',
+        party: '리처드 링클레이터 감독 · 로맨스',
+        subtitle:
+          '기차에서 우연히 만난 두 청춘이 해 뜰 때까지 밤거리를 거닐며 나누는 반짝이는 대화와 설렘의 고전',
+      },
+    ],
+  },
+  {
+    id: 'cinema_midnight',
+    badge: '🌙',
+    label: '심야 장르 특별전',
+    theme: 'cinema',
+    pollTitle: '심야 장르 특별전 · 밤샘 시네마 상영작 투표',
+    pollDescription:
+      '불 꺼진 상영관의 긴장감과 몰입감을 극대화할 오늘 밤 최고의 장르 영화를 선택해 주세요!',
+    choices: [
+      {
+        title: '나이브스 아웃 (2019)',
+        party: '라이언 존슨 감독 · 미스터리 추리',
+        subtitle:
+          '대저택 사건을 둘러싼 가족들의 숨 막히는 두뇌 싸움! 짜릿한 반전과 위트가 살아 있는 클래식 추리극',
+      },
+      {
+        title: '컨택트 (2016)',
+        party: '드니 빌뇌브 감독 · SF 미스터리',
+        subtitle:
+          '미지의 비행체와 소통하려는 언어학자의 경이로운 여정. 시간과 언어, 삶의 선택에 관한 깊은 울림을 주는 지적 SF',
+      },
+      {
+        title: '이터널 선샤인 (2004)',
+        party: '미셸 공드리 감독 · SF 로맨스',
+        subtitle:
+          '아픈 기억만 지워주는 기계를 통해 오히려 사랑의 가장 빛나던 순간을 다시 발견하는 독창적이고 시적인 로맨스',
+      },
+    ],
+  },
+];
+
+export function resolveTemplateChoiceImageUrl(choice: PollTemplateChoice): string | undefined {
+  if (!choice.posterPresetKey) return undefined;
+  const generated = getCinemaPresetPosterDataUrl(choice.posterPresetKey);
+  return generated || undefined;
 }
 
 export const POLL_TEMPLATES: PollTemplatePreset[] = [
@@ -361,6 +541,13 @@ const KEYWORD_RULES: KeywordRule[] = [
   },
 ];
 
+const CINEMA_VIEWING_POINTS: string[] = [
+  '상영이 끝난 뒤에도 긴 여운이 남아 함께 감상과 해석을 나누기 좋은 작품입니다.',
+  '초반부터 마지막 장면까지 빈틈없는 연출과 연기로 스크린 몰입감을 선사합니다.',
+  '누구와 함께 보아도 공감과 대화가 자연스럽게 피어나는 모임 추천 상영작입니다.',
+  '인물의 감정선과 메시지가 깊어 뒤풀이 씨네토크 주제로 손색없는 명작입니다.',
+];
+
 const TEMPLATE_FALLBACK_POOLS: Record<
   PollTemplateId | 'default',
   { parties: string[]; slogans: string[] }
@@ -405,6 +592,38 @@ const TEMPLATE_FALLBACK_POOLS: Record<
       '약속한 일은 반드시 해내는 믿음직한 우리의 대표 후보',
     ],
   },
+  cinema_today_3: {
+    parties: CINEMA_TAG_SUGGESTIONS,
+    slogans: CINEMA_VIEWING_POINTS,
+  },
+  cinema_friday: {
+    parties: CINEMA_TAG_SUGGESTIONS,
+    slogans: [
+      '퇴근 후 팝콘과 함께 부담 없이 빠져들어 다 같이 즐기기 좋은 흥행 추천작입니다.',
+      ...CINEMA_VIEWING_POINTS,
+    ],
+  },
+  cinema_cinetalk: {
+    parties: CINEMA_TAG_SUGGESTIONS,
+    slogans: [
+      '서로 다른 시선과 질문을 던져주어 상영 후 깊이 있는 씨네토크를 나누기 좋습니다.',
+      ...CINEMA_VIEWING_POINTS,
+    ],
+  },
+  cinema_masterpiece: {
+    parties: CINEMA_TAG_SUGGESTIONS,
+    slogans: [
+      '세월이 흘러 다시 보아도 새로운 감동과 울림을 건네는 올타임 스크린 명작입니다.',
+      ...CINEMA_VIEWING_POINTS,
+    ],
+  },
+  cinema_midnight: {
+    parties: CINEMA_TAG_SUGGESTIONS,
+    slogans: [
+      '불 꺼진 상영관의 밀도 높은 공기와 장르적 쾌감을 제대로 만끽할 수 있는 작품입니다.',
+      ...CINEMA_VIEWING_POINTS,
+    ],
+  },
   default: {
     parties: ['호불호제로당', '소통왕당', '칼퇴보장당', '몰입보장당', '만장일치당'],
     slogans: [
@@ -428,15 +647,20 @@ function findMatchedRule(title: string): KeywordRule | null {
 }
 
 /**
- * Returns 4~5 witty recommended party name chips based on candidate name & template category
+ * Returns 5 recommended party name chips (or cinema club tag chips when theme === 'cinema')
  */
 export function getPartySuggestionsForCandidate(
   title: string,
   templateId: PollTemplateId | null,
-  candidateIndex: number = 0
+  candidateIndex: number = 0,
+  theme: PollTheme = 'classic'
 ): string[] {
+  if (theme === 'cinema') {
+    return CINEMA_TAG_SUGGESTIONS;
+  }
+
   const matched = findMatchedRule(title);
-  const templatePool = TEMPLATE_FALLBACK_POOLS[templateId || 'default'];
+  const templatePool = TEMPLATE_FALLBACK_POOLS[templateId || 'default'] || TEMPLATE_FALLBACK_POOLS.default;
 
   const combined: string[] = [];
   if (matched) {
@@ -464,16 +688,40 @@ export function getPartySuggestionsForCandidate(
 }
 
 /**
- * Generates a smart witty party name + 1-line slogan for a candidate
+ * Generates a smart witty party name (or cinema tag) + 1-line slogan / viewing point for a candidate
  */
 export function generateSmartPartyAndSlogan(
   title: string,
   templateId: PollTemplateId | null,
   candidateIndex: number = 0,
-  variation: number = 0
+  variation: number = 0,
+  theme: PollTheme = 'classic'
 ): { party: string; slogan: string } {
+  if (theme === 'cinema') {
+    const cinemaPool =
+      templateId && templateId.startsWith('cinema_')
+        ? TEMPLATE_FALLBACK_POOLS[templateId]
+        : TEMPLATE_FALLBACK_POOLS.cinema_today_3;
+    const tag = CINEMA_TAG_SUGGESTIONS[(candidateIndex + variation) % CINEMA_TAG_SUGGESTIONS.length];
+    const point = cinemaPool.slogans[(candidateIndex + variation) % cinemaPool.slogans.length];
+    const cleanMovie = title.trim();
+    const isGenericMovie =
+      !cleanMovie || /^선택지\s*\d+$/i.test(cleanMovie) || /^후보\s*\d+$/i.test(cleanMovie);
+
+    if (!isGenericMovie && variation % 2 === 1 && !point.includes(cleanMovie)) {
+      return {
+        party: tag,
+        slogan: `〈${cleanMovie}〉 — ${point}`,
+      };
+    }
+    return {
+      party: tag,
+      slogan: point,
+    };
+  }
+
   const matched = findMatchedRule(title);
-  const templatePool = TEMPLATE_FALLBACK_POOLS[templateId || 'default'];
+  const templatePool = TEMPLATE_FALLBACK_POOLS[templateId || 'default'] || TEMPLATE_FALLBACK_POOLS.default;
 
   const partyPool = matched ? matched.parties : templatePool.parties;
   const sloganPool = matched ? matched.slogans : templatePool.slogans;
@@ -497,3 +745,4 @@ export function generateSmartPartyAndSlogan(
     slogan: baseSlogan,
   };
 }
+

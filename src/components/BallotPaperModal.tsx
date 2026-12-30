@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Candidate, isPhotoPollCandidates } from '../types';
+import { Candidate, PollTheme, isPhotoPollCandidates } from '../types';
 import { sounds } from '../sound';
 import { CandidateThumbnail, CandidateImageLightbox } from './CandidateThumbnail';
 import { Check, Info, ShieldAlert, ArrowRight, ChevronDown, ChevronUp } from 'lucide-react';
@@ -7,6 +7,7 @@ import { Check, Info, ShieldAlert, ArrowRight, ChevronDown, ChevronUp } from 'lu
 interface BallotPaperModalProps {
   candidates: Candidate[];
   pollTitle?: string;
+  pollTheme?: PollTheme;
   onComplete: (candidateId: string) => void;
   onClose: () => void;
 }
@@ -88,6 +89,7 @@ function cleanCandidateDescription(rawText: string | undefined, party: string): 
 export const BallotPaperModal: React.FC<BallotPaperModalProps> = ({
   candidates,
   pollTitle,
+  pollTheme = 'classic',
   onComplete,
   onClose,
 }) => {
@@ -97,7 +99,8 @@ export const BallotPaperModal: React.FC<BallotPaperModalProps> = ({
   const [isFolding, setIsFolding] = useState(false);
   const [stampCoordinates, setStampCoordinates] = useState<{ [key: string]: { x: number; y: number } }>({});
 
-  const isPhotoPoll = isPhotoPollCandidates(candidates);
+  const isCinemaPoll = pollTheme === 'cinema';
+  const isPhotoPoll = !isCinemaPoll && isPhotoPollCandidates(candidates);
 
   const toggleExpandCandidate = (candidateId: string) => {
     setExpandedCandidateId((prev) => (prev === candidateId ? null : candidateId));
@@ -178,7 +181,11 @@ export const BallotPaperModal: React.FC<BallotPaperModalProps> = ({
           <div className="relative shrink-0 flex items-center gap-1.5 px-2.5 py-1.5 sm:p-2 bg-amber-50 border border-amber-200 rounded-lg text-amber-900 text-[10.5px] sm:text-xs mb-2 sm:mb-2.5 leading-snug">
             <Info className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-600 shrink-0" />
             <span className="whitespace-normal break-keep break-words">
-              {isPhotoPoll ? (
+              {isCinemaPoll ? (
+                <>
+                  포스터를 누르면 크게 볼 수 있으며, 줄거리를 확인한 뒤 상영작의 <strong>[기표란]</strong>을 눌러 날인(<strong>卜</strong>) 후 하단 <strong>[투표용지 접기]</strong>를 누르세요. (위아래 스크롤 가능)
+                </>
+              ) : isPhotoPoll ? (
                 <>
                   사진을 누르면 크게 볼 수 있으며, 원하는 후보의 <strong>[기표란]</strong>을 눌러 날인(<strong>卜</strong>) 후 하단 <strong>[투표용지 접기]</strong>를 누르세요. (위아래 스크롤 가능)
                 </>
@@ -190,7 +197,151 @@ export const BallotPaperModal: React.FC<BallotPaperModalProps> = ({
             </span>
           </div>
 
-          {isPhotoPoll ? (
+          {isCinemaPoll ? (
+            /* Cinema Movie Brochure + Official Korean Ballot 1-Column Scrollable Layout (2:3 Vertical Poster + Uncut Full Synopsis + Crimson '卜' Stamp Box) */
+            <div className="relative flex flex-col flex-1 min-h-0 border-2 border-slate-900 bg-[#f9f6ef] shadow-sm mb-2 sm:mb-2.5 rounded-sm">
+              <div className="shrink-0 flex items-center justify-between px-3 py-1.5 bg-[#1b1f30] border-b-2 border-slate-900 text-[10.5px] sm:text-xs font-bold text-amber-200">
+                <span>🎬 시네마 상영 후보작 투표용지 · {candidates.length}편</span>
+                <span className="text-amber-100/90">포스터 확대 · 줄거리 확인 후 기표(卜)</span>
+              </div>
+
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-2.5 sm:p-3 pr-1.5 sm:pr-2.5">
+                <div className="grid grid-cols-1 gap-3">
+                  {candidates.map((candidate, idx) => {
+                    const isSelected = selectedCandidateId === candidate.id;
+                    const candidateColor = getCandidateColor(candidate, idx);
+                    const rawParty = candidate.party?.trim();
+                    const displayParty = rawParty || `상영 후보 ${candidate.symbolNumber}번`;
+                    const rawDesc = (candidate.subtitle || candidate.description)?.trim() || '';
+                    const displayDesc = cleanCandidateDescription(rawDesc, displayParty);
+
+                    return (
+                      <div
+                        key={candidate.id}
+                        onClick={(e) => handleSelectCandidate(candidate.id, e)}
+                        className={`relative h-auto flex items-start sm:items-center gap-3 sm:gap-3.5 p-3 sm:p-3.5 rounded-xl border-2 bg-white transition-all cursor-pointer group ${
+                          isSelected
+                            ? 'shadow-md'
+                            : 'border-slate-300 hover:border-slate-500 hover:shadow-sm'
+                        }`}
+                        style={
+                          isSelected
+                            ? {
+                                borderColor: candidateColor,
+                                backgroundColor: hexWithAlpha(candidateColor, 0.08),
+                                boxShadow: `0 0 0 2px ${hexWithAlpha(candidateColor, 0.26)}`,
+                              }
+                            : undefined
+                        }
+                      >
+                        {/* 1. Left: Symbol Number Badge + Vertical 2:3 Movie Poster (w-16 h-24 sm:w-20 sm:h-[120px]) */}
+                        <div className="relative shrink-0 self-start sm:self-center">
+                          <CandidateThumbnail
+                            candidate={candidate}
+                            isCinema
+                            showZoomHint
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              sounds.playClick();
+                              setLightboxCandidate(candidate);
+                            }}
+                            className="w-16 h-24 sm:w-20 sm:h-[120px] aspect-[2/3] shrink-0 rounded-lg"
+                          />
+                          <span
+                            className="absolute -top-2 -left-2 w-6 h-6 sm:w-7 sm:h-7 rounded-full flex items-center justify-center font-black text-xs sm:text-sm text-white font-serif shadow-md border-2 border-white pointer-events-none"
+                            style={{ backgroundColor: candidateColor }}
+                          >
+                            {candidate.symbolNumber}
+                          </span>
+                        </div>
+
+                        {/* 2. Center: Director/Genre + Bold Movie Title + Full Uncut Multi-Line Synopsis */}
+                        <div className="flex-1 min-w-0 flex flex-col justify-center gap-1 text-left py-0.5">
+                          <div className="flex items-center gap-1.5 flex-wrap text-[11px] sm:text-xs font-bold">
+                            <span style={{ color: candidateColor }}>
+                              기호 {candidate.symbolNumber}번
+                            </span>
+                            <span className="text-slate-400" aria-hidden="true">
+                              ·
+                            </span>
+                            <span className="text-slate-600 whitespace-normal break-keep">
+                              {displayParty}
+                            </span>
+                          </div>
+
+                          <h3 className="text-sm sm:text-base font-black text-slate-950 whitespace-normal break-keep break-words leading-snug">
+                            {candidate.title}
+                          </h3>
+
+                          {displayDesc && (
+                            <p className="text-xs sm:text-[13px] text-slate-700 whitespace-normal break-keep break-words leading-relaxed mt-0.5">
+                              {displayDesc}
+                            </p>
+                          )}
+                        </div>
+
+                        {/* 3. Right: Official Korean Election '卜' Stamp Box */}
+                        <div
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleSelectCandidate(candidate.id, e);
+                          }}
+                          className={`w-14 h-20 sm:w-16 sm:h-24 shrink-0 self-center rounded-xl border-2 border-dashed flex flex-col items-center justify-center transition-all ${
+                            isSelected
+                              ? 'border-red-600 bg-red-50'
+                              : 'border-slate-300 bg-slate-50/80 group-hover:border-red-400 group-hover:bg-red-50/40'
+                          }`}
+                        >
+                          {isSelected ? (
+                            <svg
+                              viewBox="0 0 100 100"
+                              className="w-10 h-10 sm:w-12 sm:h-12 text-[#dc2626] animate-in zoom-in-75 duration-150 filter drop-shadow-[0_1px_2px_rgba(220,38,38,0.3)]"
+                            >
+                              <circle
+                                cx="50"
+                                cy="50"
+                                r="44"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="7"
+                              />
+                              <line
+                                x1="40"
+                                y1="22"
+                                x2="40"
+                                y2="78"
+                                stroke="currentColor"
+                                strokeWidth="8"
+                                strokeLinecap="round"
+                              />
+                              <line
+                                x1="40"
+                                y1="46"
+                                x2="66"
+                                y2="34"
+                                stroke="currentColor"
+                                strokeWidth="8"
+                                strokeLinecap="round"
+                              />
+                            </svg>
+                          ) : (
+                            <>
+                              <span className="text-[11px] sm:text-xs font-extrabold text-slate-400 group-hover:text-red-500">
+                                기표
+                              </span>
+                              <span className="text-[9px] font-semibold text-slate-400">
+                                날인란
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          ) : isPhotoPoll ? (
             /* Photo Election Ballot 1-Column Scrollable List (Zero Truncation, Fixed-Size Photo & Stamp Box) */
             <div className="relative flex flex-col flex-1 min-h-0 border-2 border-slate-900 bg-[#f9f7f2] shadow-sm mb-2 sm:mb-2.5 rounded-sm">
               <div className="shrink-0 flex items-center justify-between px-3 py-1.5 bg-slate-100 border-b-2 border-slate-900 text-[10.5px] sm:text-xs font-bold text-slate-700">
@@ -601,9 +752,10 @@ export const BallotPaperModal: React.FC<BallotPaperModalProps> = ({
         </div>
       </div>
 
-      {/* Photo Preview Lightbox Modal */}
+      {/* Photo / Movie Poster Preview Lightbox Modal */}
       <CandidateImageLightbox
         candidate={lightboxCandidate}
+        isCinema={isCinemaPoll}
         onClose={() => setLightboxCandidate(null)}
       />
     </div>
