@@ -995,8 +995,26 @@ export async function drawCandidateVisualOnCanvas(
   ctx.clip();
 
   let drewPhoto = false;
+  const cleanUrl =
+    typeof candidate.imageUrl === 'string' &&
+    candidate.imageUrl.trim() &&
+    candidate.imageUrl.trim() !== '__deleted__'
+      ? candidate.imageUrl.trim()
+      : undefined;
 
-  if (candidate.imageCrop) {
+  if (cleanUrl) {
+    const img = await loadImageCached(cleanUrl);
+    if (img) {
+      if (options?.isCinema) {
+        drawContainRect(ctx, img, 0, 0, img.naturalWidth, img.naturalHeight, dx, dy, dw, dh, '#141722');
+      } else {
+        drawCoverRect(ctx, img, 0, 0, img.naturalWidth, img.naturalHeight, dx, dy, dw, dh);
+      }
+      drewPhoto = true;
+    }
+  }
+
+  if (!drewPhoto && candidate.imageCrop) {
     const img = await loadImageCached(candidate.imageCrop.src);
     if (img) {
       const { sx, sy, sw, sh } = getImageCropRect(
@@ -1008,16 +1026,6 @@ export async function drawCandidateVisualOnCanvas(
         drawContainRect(ctx, img, sx, sy, sw, sh, dx, dy, dw, dh, '#141722');
       } else {
         drawCoverRect(ctx, img, sx, sy, sw, sh, dx, dy, dw, dh);
-      }
-      drewPhoto = true;
-    }
-  } else if (candidate.imageUrl) {
-    const img = await loadImageCached(candidate.imageUrl);
-    if (img) {
-      if (options?.isCinema) {
-        drawContainRect(ctx, img, 0, 0, img.naturalWidth, img.naturalHeight, dx, dy, dw, dh, '#141722');
-      } else {
-        drawCoverRect(ctx, img, 0, 0, img.naturalWidth, img.naturalHeight, dx, dy, dw, dh);
       }
       drewPhoto = true;
     }
@@ -1034,14 +1042,14 @@ export async function drawCandidateVisualOnCanvas(
 }
 
 /**
- * Compresses an uploaded image file client-side into a crisp JPEG Data URL.
- * - Default ('classic'): 240x240 square center-cropped ('cover', quality 0.72)
+ * Compresses an uploaded image file client-side into a crisp, distortion-free JPEG Data URL.
+ * - Default ('classic' | 'winter' | 'photo'): 360x360 square center-cropped ('cover', quality 0.82, zero aspect distortion)
  * - Cinema poster ('cinema'): 320x480 (2:3 vertical) uncropped ('contain' on #141722 matte, quality 0.8)
  */
 export function compressImageFileToDataUrl(
   file: File,
-  targetWidth = 240,
-  quality = 0.72,
+  targetWidth = 360,
+  quality = 0.82,
   targetHeight = targetWidth,
   fitMode: 'cover' | 'contain' = 'cover',
   matteColor?: string
@@ -1147,23 +1155,35 @@ export function getLocalCandidatePostersMap(): Record<string, string> {
   return {};
 }
 
+export function isLocalCandidatePosterDeleted(candidateId: string): boolean {
+  if (!candidateId) return false;
+  const map = getLocalCandidatePostersMap();
+  return map[candidateId] === '__deleted__';
+}
+
 export function getLocalCandidatePoster(candidateId: string): string | undefined {
   if (!candidateId) return undefined;
   const map = getLocalCandidatePostersMap();
   const val = map[candidateId];
-  return typeof val === 'string' && val.trim() ? val.trim() : undefined;
+  if (typeof val !== 'string') return undefined;
+  const trimmed = val.trim();
+  if (!trimmed || trimmed === '__deleted__') return undefined;
+  return trimmed;
 }
 
 export function saveLocalCandidatePostersForPoll(
-  candidates: Array<{ id: string; imageUrl?: string }>
+  candidates: Array<{ id: string; imageUrl?: string; imageCrop?: unknown; photoDeleted?: boolean }>
 ): void {
   if (typeof window === 'undefined') return;
   try {
     const map = getLocalCandidatePostersMap();
     for (const c of candidates) {
       if (!c.id) continue;
-      if (c.imageUrl && c.imageUrl.trim()) {
-        map[c.id] = c.imageUrl.trim();
+      const trimmed = typeof c.imageUrl === 'string' ? c.imageUrl.trim() : '';
+      if (c.photoDeleted || trimmed === '__deleted__') {
+        map[c.id] = '__deleted__';
+      } else if (trimmed) {
+        map[c.id] = trimmed;
       } else {
         delete map[c.id];
       }

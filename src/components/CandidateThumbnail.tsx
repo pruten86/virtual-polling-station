@@ -458,8 +458,15 @@ export const CandidateThumbnail: React.FC<CandidateThumbnailProps> = ({
   isCinema = false,
   onClick,
 }) => {
+  const cleanImageUrl =
+    typeof candidate.imageUrl === 'string' &&
+    candidate.imageUrl.trim() &&
+    candidate.imageUrl.trim() !== '__deleted__'
+      ? candidate.imageUrl.trim()
+      : null;
+
   const [resolvedSrc, setResolvedSrc] = useState<string | null>(
-    candidate.imageCrop ? null : candidate.imageUrl || null
+    cleanImageUrl || (candidate.imageCrop ? null : null)
   );
   const [loadFailed, setLoadFailed] = useState<boolean>(false);
 
@@ -471,7 +478,9 @@ export const CandidateThumbnail: React.FC<CandidateThumbnailProps> = ({
     let cancelled = false;
     setLoadFailed(false);
 
-    if (candidate.imageCrop) {
+    if (cleanImageUrl) {
+      setResolvedSrc(cleanImageUrl);
+    } else if (candidate.imageCrop) {
       getCroppedImageDataUrl(candidate.imageCrop, 360).then((dataUrl) => {
         if (cancelled) return;
         if (dataUrl) {
@@ -482,8 +491,6 @@ export const CandidateThumbnail: React.FC<CandidateThumbnailProps> = ({
           setLoadFailed(true);
         }
       });
-    } else if (candidate.imageUrl) {
-      setResolvedSrc(candidate.imageUrl);
     } else {
       setResolvedSrc(null);
       setLoadFailed(true);
@@ -492,7 +499,7 @@ export const CandidateThumbnail: React.FC<CandidateThumbnailProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [cropKey, candidate.imageUrl, candidate.imageCrop]);
+  }, [cropKey, cleanImageUrl, candidate.imageCrop]);
 
   const artKey = detectSnackArtKey(candidate);
   const content =

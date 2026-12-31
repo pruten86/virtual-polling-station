@@ -100,7 +100,7 @@ export const BallotPaperModal: React.FC<BallotPaperModalProps> = ({
   const [stampCoordinates, setStampCoordinates] = useState<{ [key: string]: { x: number; y: number } }>({});
 
   const isCinemaPoll = pollTheme === 'cinema';
-  const isPhotoPoll = !isCinemaPoll && isPhotoPollCandidates(candidates);
+  const isPhotoPoll = !isCinemaPoll && (pollTheme === 'photo' || isPhotoPollCandidates(candidates));
 
   const toggleExpandCandidate = (candidateId: string) => {
     setExpandedCandidateId((prev) => (prev === candidateId ? null : candidateId));

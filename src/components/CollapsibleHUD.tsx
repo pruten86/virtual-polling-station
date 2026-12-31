@@ -18,9 +18,9 @@ import {
   Keyboard,
   Vote,
   Layers,
-  TimerOff,
   BarChart3,
   Link2,
+  Settings,
 } from 'lucide-react';
 
 interface CollapsibleHUDProps {
@@ -29,9 +29,7 @@ interface CollapsibleHUDProps {
   onInteract: () => void;
   hasVoted: boolean;
   isClosed?: boolean;
-  canClosePoll?: boolean;
   winnerSummaryText?: string;
-  onClosePollNow?: () => void | Promise<void>;
   onOpenCertificate: () => void;
   onOpenResults: () => void;
   onReset: () => void;
@@ -43,8 +41,10 @@ interface CollapsibleHUDProps {
   onOpenLobby?: () => void;
   onCopyInviteLink?: () => void;
   onOpenAvatarChange?: () => void;
-  canEditCandidates?: boolean;
-  onOpenEditCandidates?: () => void;
+  showOperatorManage?: boolean;
+  onOpenOperatorManage?: () => void;
+  isMasterAdmin?: boolean;
+  onToggleMasterAdmin?: () => void;
   totalVoters?: number;
   maxVoters?: number;
   isOfficial?: boolean;
@@ -72,9 +72,7 @@ export const CollapsibleHUD: React.FC<CollapsibleHUDProps> = ({
   onInteract,
   hasVoted,
   isClosed = false,
-  canClosePoll = false,
   winnerSummaryText = '',
-  onClosePollNow,
   onOpenCertificate,
   onOpenResults,
   onReset,
@@ -86,8 +84,10 @@ export const CollapsibleHUD: React.FC<CollapsibleHUDProps> = ({
   onOpenLobby,
   onCopyInviteLink,
   onOpenAvatarChange,
-  canEditCandidates = false,
-  onOpenEditCandidates,
+  showOperatorManage = false,
+  onOpenOperatorManage,
+  isMasterAdmin = false,
+  onToggleMasterAdmin,
   totalVoters,
   maxVoters,
   isOfficial,
@@ -183,22 +183,6 @@ export const CollapsibleHUD: React.FC<CollapsibleHUDProps> = ({
                 />
                 <span>실시간 {onlineCount}명</span>
               </span>
-
-              {canEditCandidates && onOpenEditCandidates && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    sounds.playClick();
-                    onOpenEditCandidates();
-                  }}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 sm:py-1 rounded-full bg-slate-800 hover:bg-amber-500/25 border border-amber-400/50 hover:border-amber-300 text-[10px] sm:text-[11px] font-bold text-amber-200 hover:text-white transition cursor-pointer whitespace-nowrap shrink-0"
-                  title="득표수 초기화 없이 포스터 및 후보 정보 수정"
-                >
-                  <span aria-hidden="true">🖼️</span>
-                  <span className="sm:hidden">포스터 수정</span>
-                  <span className="hidden sm:inline">포스터·후보 수정</span>
-                </button>
-              )}
 
               {onOpenAvatarChange && (
                 <button
@@ -328,24 +312,6 @@ export const CollapsibleHUD: React.FC<CollapsibleHUDProps> = ({
 
                 {/* Right Action Buttons (Compact Single Line) */}
                 <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 flex-nowrap ml-auto">
-                  {canEditCandidates && onOpenEditCandidates && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        sounds.playClick();
-                        onOpenEditCandidates();
-                      }}
-                      className="flex items-center gap-1 px-1.5 sm:px-2.5 py-0.5 sm:py-1 rounded-full bg-amber-500/15 border border-amber-400/55 hover:border-amber-300 hover:bg-amber-500/25 text-amber-200 hover:text-white font-bold transition cursor-pointer text-[10px] sm:text-xs whitespace-nowrap shrink-0"
-                      title="득표수 초기화 없이 포스터 및 후보 정보 수정"
-                    >
-                      <span aria-hidden="true" className="text-[11px] sm:text-xs leading-none">
-                        🖼️
-                      </span>
-                      <span className="sm:hidden">포스터 수정</span>
-                      <span className="hidden sm:inline">포스터·후보 수정</span>
-                    </button>
-                  )}
-
                   {onOpenAvatarChange && (
                     <button
                       type="button"
@@ -419,34 +385,80 @@ export const CollapsibleHUD: React.FC<CollapsibleHUDProps> = ({
                 </div>
               </div>
 
-              {/* Active Poll Title Strip (Always readable without truncation on mobile & PC) */}
+              {/* Active Poll Title Strip (Always readable without truncation on mobile & PC + right-aligned role-separated manage button when expanded) */}
               {pollTitle && (
-                <div className="mt-1 sm:mt-1.5 px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-lg bg-slate-800/75 border border-slate-700/70 flex items-start gap-1.5">
-                  <span
-                    className={`text-[10px] sm:text-[11px] font-bold shrink-0 ${
-                      pollTheme === 'cinema' ? 'text-amber-300' : 'text-sky-400'
-                    }`}
-                  >
-                    {pollTheme === 'cinema' ? '🎬 시네마 특별관' : '현재 안건'}
-                  </span>
-                  <span className="text-[11px] sm:text-xs font-bold text-white whitespace-normal break-keep break-words leading-snug">
-                    {pollTitle}
-                    {isPermanent && !isClosed && (
-                      <span className="inline-block ml-1.5 px-1.5 py-0.2 rounded bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[9.5px] sm:text-[10px] font-bold whitespace-nowrap align-middle">
-                        ♾️ 상시 운영 (기한 제한 없음)
-                      </span>
-                    )}
-                    {!isPermanent && !isClosed && expiresAt && (
-                      <span className="inline-block ml-1.5 px-1.5 py-0.2 rounded bg-amber-500/15 border border-amber-400/35 text-amber-200 text-[9.5px] sm:text-[10px] font-semibold whitespace-nowrap align-middle">
-                        🕒 {formatScheduledDeadlineKorean(expiresAt)}
-                      </span>
-                    )}
-                    {normalizeResultVisibility(resultVisibility) === 'after_close' && !isClosed && (
-                      <span className="inline-block ml-1.5 px-1.5 py-0.2 rounded bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[9.5px] sm:text-[10px] font-extrabold whitespace-nowrap align-middle">
-                        🔒 마감 후 공개
-                      </span>
-                    )}
-                  </span>
+                <div className="mt-1 sm:mt-1.5 px-2 py-1 sm:px-2.5 sm:py-1 rounded-lg bg-slate-800/75 border border-slate-700/70 flex items-center justify-between gap-2">
+                  <div className="flex items-start gap-1.5 min-w-0 flex-1">
+                    <span
+                      className={`text-[10px] sm:text-[11px] font-bold shrink-0 mt-0.5 ${
+                        pollTheme === 'cinema'
+                          ? 'text-amber-300'
+                          : pollTheme === 'winter'
+                          ? 'text-sky-300'
+                          : pollTheme === 'photo'
+                          ? 'text-emerald-300'
+                          : 'text-sky-400'
+                      }`}
+                    >
+                      {pollTheme === 'cinema'
+                        ? '🎬 시네마 특별관'
+                        : pollTheme === 'winter'
+                        ? '⛄ 겨울분위기'
+                        : pollTheme === 'photo'
+                        ? '📸 포토 투표소'
+                        : '현재 안건'}
+                    </span>
+                    <span className="text-[11px] sm:text-xs font-bold text-white whitespace-normal break-keep break-words leading-snug">
+                      {pollTitle}
+                      {isPermanent && !isClosed && (
+                        <span className="inline-block ml-1.5 px-1.5 py-0.2 rounded bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[9.5px] sm:text-[10px] font-bold whitespace-nowrap align-middle">
+                          ♾️ 상시 운영 (기한 제한 없음)
+                        </span>
+                      )}
+                      {!isPermanent && !isClosed && expiresAt && (
+                        <span className="inline-block ml-1.5 px-1.5 py-0.2 rounded bg-amber-500/15 border border-amber-400/35 text-amber-200 text-[9.5px] sm:text-[10px] font-semibold whitespace-nowrap align-middle">
+                          🕒 {formatScheduledDeadlineKorean(expiresAt)}
+                        </span>
+                      )}
+                      {normalizeResultVisibility(resultVisibility) === 'after_close' && !isClosed && (
+                        <span className="inline-block ml-1.5 px-1.5 py-0.2 rounded bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[9.5px] sm:text-[10px] font-extrabold whitespace-nowrap align-middle">
+                          🔒 마감 후 공개
+                        </span>
+                      )}
+                    </span>
+                  </div>
+
+                  {isOfficial ? (
+                    isMasterAdmin && onOpenOperatorManage ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sounds.playClick();
+                          onOpenOperatorManage();
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/60 text-amber-200 text-[10px] sm:text-[11px] font-extrabold transition cursor-pointer whitespace-nowrap shrink-0"
+                        title="공식 투표소 통합 수정 및 후보 사진 교체"
+                      >
+                        <span>👑 공식 수정</span>
+                      </button>
+                    ) : null
+                  ) : (
+                    showOperatorManage &&
+                    onOpenOperatorManage && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sounds.playClick();
+                          onOpenOperatorManage();
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-lg bg-slate-900/90 hover:bg-slate-700 border border-slate-600/90 hover:border-amber-400/60 text-slate-200 hover:text-amber-200 text-[10px] sm:text-[11px] font-bold transition cursor-pointer whitespace-nowrap shrink-0"
+                        title="관리 비밀번호 인증 후 포스터·후보 수정 및 투표소 관리"
+                      >
+                        <Settings className="w-3 h-3 text-amber-300 shrink-0" />
+                        <span>⚙️ 운영자 관리</span>
+                      </button>
+                    )
+                  )}
                 </div>
               )}
 
@@ -551,18 +563,45 @@ export const CollapsibleHUD: React.FC<CollapsibleHUDProps> = ({
               </div>
             </div>
 
-            {/* Capsule Collapse Tab Attached Directly Below Top HUD */}
-            <button
-              type="button"
-              onClick={() => {
-                sounds.playClick();
-                setIsTopCollapsed(true);
-              }}
-              className="flex items-center gap-1 px-3 py-0.5 sm:py-1 rounded-b-xl bg-slate-900/90 border-b border-x border-slate-700/80 text-[10px] sm:text-[11px] font-semibold text-slate-300 hover:text-white backdrop-blur-sm transition cursor-pointer shadow-md"
-            >
-              <ChevronUp className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-slate-400" />
-              <span>상단 메뉴 접기</span>
-            </button>
+            {/* Capsule Collapse Tab + Discreet Expanded HUD Corner Master Operator Lock Switch */}
+            <div className="w-full max-w-4xl relative flex items-center justify-center">
+              <button
+                type="button"
+                onClick={() => {
+                  sounds.playClick();
+                  setIsTopCollapsed(true);
+                }}
+                className="flex items-center gap-1 px-3 py-0.5 sm:py-1 rounded-b-xl bg-slate-900/90 border-b border-x border-slate-700/80 text-[10px] sm:text-[11px] font-semibold text-slate-300 hover:text-white backdrop-blur-sm transition cursor-pointer shadow-md"
+              >
+                <ChevronUp className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-slate-400" />
+                <span>상단 메뉴 접기</span>
+              </button>
+
+              {onToggleMasterAdmin && (
+                <div className="absolute right-2 sm:right-3 top-0">
+                  {isMasterAdmin ? (
+                    <button
+                      type="button"
+                      onClick={onToggleMasterAdmin}
+                      title="클릭하여 마스터 운영자 모드 즉시 잠금(OFF)"
+                      className="flex items-center gap-0.5 px-2 py-0.5 rounded-b-lg bg-amber-950/90 hover:bg-amber-900 border-b border-x border-amber-400/60 text-amber-200 text-[9.5px] sm:text-[10px] font-extrabold backdrop-blur-sm transition cursor-pointer shadow-sm whitespace-nowrap"
+                    >
+                      <span>👑 운영자 ON (잠금)</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={onToggleMasterAdmin}
+                      title="마스터 운영자 모드"
+                      aria-label="마스터 운영자 모드"
+                      className="flex items-center justify-center px-1.5 py-0.5 rounded-b-lg bg-slate-900/70 hover:bg-slate-800 border-b border-x border-slate-700/60 text-[10px] leading-none text-slate-500 hover:text-slate-200 opacity-70 hover:opacity-100 backdrop-blur-sm transition cursor-pointer"
+                    >
+                      🔒
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </>
         )}
       </div>
@@ -682,23 +721,6 @@ export const CollapsibleHUD: React.FC<CollapsibleHUDProps> = ({
 
               {/* Right dock controls */}
               <div className="flex items-center gap-1.5 sm:gap-2">
-                {/* Immediate Close Test Button (Strictly Creator / Admin Only) */}
-                {canClosePoll && !isClosed && onClosePollNow && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      sounds.playClick();
-                      onClosePollNow();
-                    }}
-                    className="flex items-center gap-1 px-2.5 py-2 rounded-xl bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/40 text-rose-200 hover:text-white text-[11px] sm:text-xs font-bold transition cursor-pointer whitespace-nowrap"
-                    title="개설자 권한으로 즉시 투표 마감 및 개표 확정"
-                  >
-                    <TimerOff className="w-3.5 h-3.5 shrink-0 text-rose-300" />
-                    <span className="sm:hidden">즉시 마감</span>
-                    <span className="hidden sm:inline">즉시 투표 마감</span>
-                  </button>
-                )}
-
                 {/* Audio Toggle */}
                 <button
                   type="button"

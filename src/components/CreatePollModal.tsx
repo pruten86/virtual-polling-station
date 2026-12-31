@@ -1,5 +1,11 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { PollStation, Candidate, ResultVisibility, PollTheme } from '../types';
+import {
+  PollStation,
+  Candidate,
+  CandidateImageCrop,
+  ResultVisibility,
+  PollTheme,
+} from '../types';
 import { sounds } from '../sound';
 import { checkPoliticalContent } from '../data/presetPolls';
 import { createVoteversePoll, ensureAnonymousAuth } from '../lib/voteverseBackend';
@@ -32,10 +38,12 @@ import {
   X,
   Film,
   Building2,
+  Snowflake,
 } from 'lucide-react';
 import {
   compressImageFileToDataUrl,
   extractImageFileFromDataTransfer,
+  getCroppedImageDataUrl,
 } from '../utils/candidateImage';
 
 export const DURATION_OPTIONS = [
@@ -397,6 +405,7 @@ export const ResultVisibilitySelector: React.FC<ResultVisibilitySelectorProps> =
 
 export interface CandidatePosterInputProps {
   imageUrl?: string;
+  imageCrop?: CandidateImageCrop;
   pollTheme: PollTheme;
   candidateIndex: number;
   onImageChange: (dataUrl: string | undefined) => void;
@@ -405,6 +414,7 @@ export interface CandidatePosterInputProps {
 
 export const CandidatePosterInput: React.FC<CandidatePosterInputProps> = ({
   imageUrl,
+  imageCrop,
   pollTheme,
   candidateIndex,
   onImageChange,
@@ -413,15 +423,36 @@ export const CandidatePosterInput: React.FC<CandidatePosterInputProps> = ({
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [isPasteArmed, setIsPasteArmed] = useState(false);
   const [justAttachedLabel, setJustAttachedLabel] = useState<string | null>(null);
+  const [cropPreviewUrl, setCropPreviewUrl] = useState<string | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
 
   const isCinema = pollTheme === 'cinema';
+
+  useEffect(() => {
+    let cancelled = false;
+    if (imageUrl || !imageCrop) {
+      setCropPreviewUrl(null);
+      return;
+    }
+    getCroppedImageDataUrl(imageCrop, 240)
+      .then((url) => {
+        if (!cancelled) setCropPreviewUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setCropPreviewUrl(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [imageUrl, imageCrop]);
+
+  const previewSrc = imageUrl || cropPreviewUrl || undefined;
 
   const processImageFile = async (file: File, sourceLabel: string) => {
     try {
       const compressed = isCinema
         ? await compressImageFileToDataUrl(file, 320, 0.8, 480, 'contain', '#141722')
-        : await compressImageFileToDataUrl(file, 240, 0.72);
+        : await compressImageFileToDataUrl(file, 360, 0.82);
       sounds.playClick();
       onImageChange(compressed);
       setJustAttachedLabel(sourceLabel);
@@ -491,12 +522,12 @@ export const CandidatePosterInput: React.FC<CandidatePosterInputProps> = ({
           : 'bg-slate-950/65 border-slate-700/75 hover:border-slate-600'
       }`}
     >
-      {/* Interactive Poster Box: Click to arm Ctrl+V, or Drag & Drop directly */}
+      {/* Interactive Poster/Photo Box: Click to arm Ctrl+V, or Drag & Drop directly */}
       <div
         tabIndex={0}
         role="button"
         data-poster-paste-zone="true"
-        aria-label={`후보 ${candidateIndex + 1} 포스터 붙여넣기 및 드롭 영역`}
+        aria-label={`후보 ${candidateIndex + 1} 사진 붙여넣기 및 드롭 영역`}
         onFocus={() => setIsPasteArmed(true)}
         onBlur={() => setIsPasteArmed(false)}
         onPaste={handlePaste}
@@ -507,7 +538,7 @@ export const CandidatePosterInput: React.FC<CandidatePosterInputProps> = ({
         className={`relative overflow-hidden shrink-0 flex flex-col items-center justify-center text-center select-none transition cursor-pointer focus:outline-none ${
           isCinema ? 'w-12 h-[72px] rounded-md bg-[#141722]' : 'w-12 h-12 rounded-lg'
         } ${
-          imageUrl
+          previewSrc
             ? isCinema
               ? 'border border-amber-400/80 shadow-sm'
               : 'border border-emerald-400/75'
@@ -516,11 +547,11 @@ export const CandidatePosterInput: React.FC<CandidatePosterInputProps> = ({
             : 'border border-dashed border-slate-600 bg-slate-900/90 text-slate-400 hover:border-amber-400/60 hover:text-slate-200'
         }`}
       >
-        {imageUrl ? (
+        {previewSrc ? (
           <>
             <img
-              src={imageUrl}
-              alt={`후보 ${candidateIndex + 1} 포스터 미리보기`}
+              src={previewSrc}
+              alt={`후보 ${candidateIndex + 1} 사진 미리보기`}
               referrerPolicy="no-referrer"
               className={
                 isCinema
@@ -572,13 +603,13 @@ export const CandidatePosterInput: React.FC<CandidatePosterInputProps> = ({
               <span>
                 {isCinema
                   ? '🖼️ 포스터 첨부/변경'
-                  : imageUrl
+                  : previewSrc
                   ? '사진 파일 변경'
                   : '사진 파일 선택'}
               </span>
             </button>
 
-            {imageUrl && (
+            {previewSrc && (
               <button
                 type="button"
                 onClick={() => {
@@ -603,14 +634,14 @@ export const CandidatePosterInput: React.FC<CandidatePosterInputProps> = ({
 
         <p className="text-[10px] text-slate-400 leading-snug">
           {isDraggingOver ? (
-            <span className="text-emerald-300 font-bold">여기에 놓으면 포스터가 바로 첨부됩니다!</span>
+            <span className="text-emerald-300 font-bold">여기에 놓으면 이미지가 바로 첨부됩니다!</span>
           ) : isPasteArmed ? (
             <span className="text-amber-300 font-bold">
               지금 Ctrl+V (Mac: Cmd+V)를 누르면 복사한 웹 이미지가 바로 들어갑니다!
             </span>
           ) : (
             <span>
-              파일 선택 · 이미지 드래그 · 왼쪽 포스터 칸 클릭 후 <strong className="text-slate-200">Ctrl+V</strong> 붙여넣기
+              파일 선택 · 이미지 드래그 · 왼쪽 사진 칸 클릭 후 <strong className="text-slate-200">Ctrl+V</strong> 붙여넣기
             </span>
           )}
         </p>
@@ -787,7 +818,7 @@ export const CreatePollModal: React.FC<CreatePollModalProps> = ({
       const compressed =
         pollTheme === 'cinema'
           ? await compressImageFileToDataUrl(file, 320, 0.8, 480, 'contain', '#141722')
-          : await compressImageFileToDataUrl(file, 240, 0.72);
+          : await compressImageFileToDataUrl(file, 360, 0.82);
       sounds.playClick();
       handleSetCandidatePhoto(idx, compressed);
     } catch (err: any) {
@@ -939,36 +970,72 @@ export const CreatePollModal: React.FC<CreatePollModalProps> = ({
   return (
     <form
       onSubmit={handleSubmit}
-      className="bg-slate-800/40 border border-slate-700/60 rounded-xl p-3.5 space-y-3 max-h-[52vh] sm:max-h-[430px] overflow-y-auto"
+      className="bg-slate-800/40 border border-slate-700/60 rounded-xl p-3.5 space-y-3"
     >
-      {/* 0. 3D Polling Station Spatial Theme Switch ('classic' vs 'cinema') */}
+      {/* 0. 3D Polling Station Spatial Theme Switch ('classic' | 'winter' | 'photo' | 'cinema') */}
       <div className="bg-slate-900/80 border border-slate-700/80 rounded-xl p-2.5 space-y-2">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
           <span className="text-[11px] font-bold text-amber-200">
-            투표소 3D 공간 테마 선택
+            투표소 3D 공간 · 시각 테마 선택
           </span>
           <span className="text-[10px] font-semibold text-slate-400">
             {pollTheme === 'cinema'
-              ? '세로 2:3 영화 포스터 · 줄거리 투표용지 적용'
+              ? '세로 2:3 영화 포스터 · 시사회 아바타 의상 적용'
+              : pollTheme === 'winter'
+              ? '겨울 눈 내리는 원목 투표소 · 겨울 코트 복장 적용'
+              : pollTheme === 'photo'
+              ? '후보 사진 액자형 3D 벽보 · 포토 투표용지 적용'
               : '따뜻한 원목 투표소 · 표준 투표용지 적용'}
           </span>
         </div>
 
-        <div className="grid grid-cols-2 gap-1.5">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
           <button
             type="button"
             onClick={() => {
               sounds.playClick();
               setPollTheme('classic');
             }}
-            className={`flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg text-xs font-bold transition cursor-pointer border whitespace-nowrap shrink-0 ${
+            className={`flex items-center justify-center gap-1 py-2 px-2 rounded-lg text-[11.5px] font-bold transition cursor-pointer border whitespace-nowrap shrink-0 ${
               pollTheme === 'classic'
                 ? 'bg-amber-500/20 border-amber-400 text-amber-100 shadow-sm'
                 : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:border-slate-500 hover:text-white'
             }`}
           >
             <Building2 className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-            <span>🏛️ 기본 원목 투표소</span>
+            <span>🏛️ 기본 원목</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              sounds.playClick();
+              setPollTheme('winter');
+            }}
+            className={`flex items-center justify-center gap-1 py-2 px-2 rounded-lg text-[11.5px] font-bold transition cursor-pointer border whitespace-nowrap shrink-0 ${
+              pollTheme === 'winter'
+                ? 'bg-sky-500/20 border-sky-400 text-sky-100 shadow-sm'
+                : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:border-slate-500 hover:text-white'
+            }`}
+          >
+            <Snowflake className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+            <span>⛄ 겨울분위기</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              sounds.playClick();
+              setPollTheme('photo');
+            }}
+            className={`flex items-center justify-center gap-1 py-2 px-2 rounded-lg text-[11.5px] font-bold transition cursor-pointer border whitespace-nowrap shrink-0 ${
+              pollTheme === 'photo'
+                ? 'bg-emerald-500/20 border-emerald-400 text-emerald-100 shadow-sm'
+                : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:border-slate-500 hover:text-white'
+            }`}
+          >
+            <Camera className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+            <span>📸 포토 투표소</span>
           </button>
 
           <button
@@ -977,14 +1044,14 @@ export const CreatePollModal: React.FC<CreatePollModalProps> = ({
               sounds.playClick();
               setPollTheme('cinema');
             }}
-            className={`flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg text-xs font-bold transition cursor-pointer border whitespace-nowrap shrink-0 ${
+            className={`flex items-center justify-center gap-1 py-2 px-2 rounded-lg text-[11.5px] font-bold transition cursor-pointer border whitespace-nowrap shrink-0 ${
               pollTheme === 'cinema'
                 ? 'bg-rose-900/55 border-amber-400 text-amber-200 shadow-sm'
                 : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:border-slate-500 hover:text-white'
             }`}
           >
             <Film className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-            <span>🎬 시네마 영화관 투표소</span>
+            <span>🎬 시네마 영화관</span>
           </button>
         </div>
 

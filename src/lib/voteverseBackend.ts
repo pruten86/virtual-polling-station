@@ -27,11 +27,16 @@ import {
   AvatarType,
   normalizeAvatarType,
   PollStation,
+  PollTheme,
   Candidate,
   PollChannelData,
   normalizeResultVisibility,
+  normalizePollTheme,
   parsePollThemeAndDescription,
   encodePollDescriptionWithTheme,
+  DELETED_IMAGE_SENTINEL,
+  isDeletedImageSentinel,
+  sanitizeCandidateImageUrl,
 } from '../types';
 import {
   PRESET_POLLS,
@@ -50,12 +55,47 @@ import {
   mergeOfficialPresetCandidates,
   isPollPermanent,
   isRemovedOfficialPoll,
+  resetLocalPollTallyAndChannelCaches,
 } from '../data/presetPolls';
-import { getLocalCandidatePoster } from '../utils/candidateImage';
+import {
+  getLocalCandidatePoster,
+  isLocalCandidatePosterDeleted,
+} from '../utils/candidateImage';
 
 const STORAGE_KEY_VOTED_PREFIX = 'vps_user_voted_';
 const OWNED_POLLS_STORAGE_KEY = 'voteverse_owned_polls';
 const ADMIN_UNLOCKED_POLLS_KEY = 'voteverse_admin_unlocked_polls';
+const MASTER_ADMIN_SESSION_KEY = 'voteverse_master_admin_v1';
+
+export function verifyMasterAdminPin(inputPin: string): boolean {
+  const trimmed = (inputPin || '').trim();
+  if (!trimmed) return false;
+  const envMaster = String(import.meta.env.VITE_MASTER_ADMIN_PIN || '').trim();
+  const expected = envMaster.length > 0 ? envMaster : '0000';
+  return trimmed === expected;
+}
+
+export function isMasterAdminModeActive(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return sessionStorage.getItem(MASTER_ADMIN_SESSION_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function setMasterAdminModeActive(active: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (active) {
+      sessionStorage.setItem(MASTER_ADMIN_SESSION_KEY, 'true');
+    } else {
+      sessionStorage.removeItem(MASTER_ADMIN_SESSION_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
 
 export const OFFICIAL_PRESET_POLL_IDS = new Set([
   'poll-winter-snacks',
@@ -219,12 +259,11 @@ async function upsertPollOptionsSafe(
 }
 
 /**
- * Repairs & seeds poll_options for official preset polls:
- * - Detects corrupted/wrong rows (e.g., mismatched candidates or legacy IDs)
- * - Deletes invalid/mismatched rows cleanly (handling FK constraints on votes if needed)
- * - Upserts canonical PRESET_POLLS candidates with unique IDs while preserving valid existing vote_counts
+ * Seeds default PRESET_POLLS options ONLY when an official preset poll has 0 poll_options rows in DB.
+ * Never deletes or overwrites existing DB poll_options rows, so Master Operator edits (photos, titles,
+ * candidate additions/removals, symbol order) persist permanently across reloads and visitors.
  */
-async function repairOfficialPresetOptions(targetPollIds: string[]): Promise<void> {
+async function seedMissingOfficialPresetOptionsOnly(targetPollIds: string[]): Promise<void> {
   if (!isSupabaseConfigured || !supabase || targetPollIds.length === 0) return;
 
   const targetPresets = PRESET_POLLS.filter((p) => targetPollIds.includes(p.id));
@@ -232,99 +271,52 @@ async function repairOfficialPresetOptions(targetPollIds: string[]): Promise<voi
 
   const { data: existingOpts, error: fetchErr } = await supabase
     .from('poll_options')
-    .select('*')
-    .in('poll_id', targetPresets.map((p) => p.id));
+    .select('id, poll_id')
+    .in(
+      'poll_id',
+      targetPresets.map((p) => p.id)
+    );
 
   if (fetchErr) {
-    console.warn('[repairOfficialPresetOptions fetch warning]', fetchErr.message);
+    console.warn('[seedMissingOfficialPresetOptionsOnly fetch warning]', fetchErr.message);
+    return;
   }
 
-  const rowsByPoll = new Map<string, any[]>();
+  const countByPoll = new Map<string, number>();
   (existingOpts || []).forEach((row: any) => {
     const pid = String(row.poll_id);
-    if (!rowsByPoll.has(pid)) rowsByPoll.set(pid, []);
-    rowsByPoll.get(pid)!.push(row);
+    countByPoll.set(pid, (countByPoll.get(pid) || 0) + 1);
   });
 
   for (const preset of targetPresets) {
-    const dbRows = rowsByPoll.get(preset.id) || [];
-    const expectedById = new Map(preset.candidates.map((c) => [c.id, c]));
-    const expectedByTitle = new Map(preset.candidates.map((c) => [c.title.trim(), c]));
-
-    const validCanonicalIds = new Set<string>();
-    const preservedVotesByCanonicalId = new Map<string, number>();
-    const badRowIds: string[] = [];
-
-    for (const row of dbRows) {
-      const rowId = String(row.id);
-      const rowTitle = typeof row.title === 'string' ? row.title.trim() : '';
-      const rowSym = Number(row.symbol_number ?? row.sort_order ?? 0);
-      const rowVotes = Number(row.vote_count ?? row.votes) || 0;
-
-      const canonicalMatch = expectedById.get(rowId);
-      if (
-        canonicalMatch &&
-        rowTitle === canonicalMatch.title.trim() &&
-        rowSym === canonicalMatch.symbolNumber
-      ) {
-        validCanonicalIds.add(rowId);
-        preservedVotesByCanonicalId.set(rowId, rowVotes);
-      } else {
-        // Mismatched / corrupted / legacy row
-        badRowIds.push(rowId);
-        // Only preserve vote_count if title legitimately belongs to THIS preset poll
-        const samePollCand = expectedByTitle.get(rowTitle);
-        if (samePollCand && !preservedVotesByCanonicalId.has(samePollCand.id)) {
-          preservedVotesByCanonicalId.set(samePollCand.id, rowVotes);
-        }
-      }
+    const existingCount = countByPoll.get(preset.id) || 0;
+    if (existingCount > 0) {
+      // DB already has options for this official poll — preserve DB state as authoritative
+      continue;
     }
 
-    if (badRowIds.length > 0) {
-      const { error: delOptErr } = await supabase
-        .from('poll_options')
-        .delete()
-        .eq('poll_id', preset.id)
-        .in('id', badRowIds);
-
-      if (delOptErr) {
-        // Retry after removing FK-dependent votes on corrupted option rows
-        await supabase
-          .from('votes')
-          .delete()
-          .eq('poll_id', preset.id)
-          .in('option_id', badRowIds);
-        await supabase
-          .from('poll_options')
-          .delete()
-          .eq('poll_id', preset.id)
-          .in('id', badRowIds);
-      }
-    }
-
-    const rowsToInsert = preset.candidates
-      .filter((c) => !validCanonicalIds.has(c.id))
-      .map((c, idx) => ({
-        id: c.id,
-        poll_id: preset.id,
-        symbol_number: c.symbolNumber || idx + 1,
-        sort_order: c.symbolNumber || idx + 1,
-        party: c.party,
-        title: c.title,
-        subtitle: formatDbOptionSubtitle(c.party, c.subtitle, c.symbolNumber || idx + 1),
-        badge_color: c.badgeColor,
-        accent_bg: c.accentBg,
-        vote_count: preservedVotesByCanonicalId.get(c.id) || 0,
-      }));
+    const rowsToInsert = preset.candidates.map((c, idx) => ({
+      id: c.id,
+      poll_id: preset.id,
+      symbol_number: c.symbolNumber || idx + 1,
+      sort_order: c.symbolNumber || idx + 1,
+      party: c.party,
+      title: c.title,
+      subtitle: formatDbOptionSubtitle(c.party, c.subtitle, c.symbolNumber || idx + 1),
+      badge_color: c.badgeColor,
+      accent_bg: c.accentBg,
+      vote_count: 0,
+      ...(c.imageUrl ? { image_url: c.imageUrl } : {}),
+    }));
 
     if (rowsToInsert.length > 0) {
-      await upsertPollOptionsSafe(rowsToInsert);
+      await upsertPollOptionsSafe(rowsToInsert, { ignoreDuplicates: true });
     }
   }
 }
 
 /**
- * Ensures a specific poll and all its options exist in Supabase DB without overwriting existing vote_count
+ * Ensures a specific poll and all its options exist in Supabase DB without overwriting existing DB data or vote_count
  */
 export async function ensurePollAndOptionsExist(poll: PollStation): Promise<void> {
   if (!isSupabaseConfigured || !supabase || !poll?.id) return;
@@ -332,9 +324,9 @@ export async function ensurePollAndOptionsExist(poll: PollStation): Promise<void
 
   try {
     const presetSource = PRESET_POLLS.find((p) => p.id === poll.id);
-    const targetPoll = presetSource || poll;
+    const targetPoll = poll || presetSource;
 
-    // 1. Ensure poll row exists (ignoreDuplicates prevents overwriting existing row)
+    // 1. Ensure poll row exists (ignoreDuplicates prevents overwriting existing title/description/theme)
     await supabase
       .from('polls')
       .upsert(
@@ -342,22 +334,28 @@ export async function ensurePollAndOptionsExist(poll: PollStation): Promise<void
           {
             id: targetPoll.id,
             title: targetPoll.title,
-            description: presetSource
-              ? targetPoll.description || ''
-              : encodePollDescriptionWithTheme(targetPoll.description, targetPoll.theme),
-            category: targetPoll.category || 'public',
+            description: encodePollDescriptionWithTheme(
+              targetPoll.description,
+              targetPoll.theme ?? presetSource?.theme,
+              targetPoll.id
+            ),
+            category: targetPoll.category || presetSource?.category || 'public',
             max_voters: targetPoll.maxVoters || 100,
             duration_hours: Math.max(1, Math.round(targetPoll.durationHours || 720)),
-            expires_at: targetPoll.expiresAt ? new Date(targetPoll.expiresAt).toISOString() : null,
+            expires_at: isPollPermanent(targetPoll)
+              ? null
+              : targetPoll.expiresAt
+              ? new Date(targetPoll.expiresAt).toISOString()
+              : null,
             created_at: new Date().toISOString(),
           },
         ],
         { onConflict: 'id', ignoreDuplicates: true }
       );
 
-    // 2. Official preset polls always validate & repair against PRESET_POLLS source of truth
+    // 2. Official preset polls: seed options ONLY if DB currently has 0 options for this poll
     if (presetSource) {
-      await repairOfficialPresetOptions([presetSource.id]);
+      await seedMissingOfficialPresetOptionsOnly([presetSource.id]);
       return;
     }
 
@@ -394,8 +392,8 @@ export async function ensurePollAndOptionsExist(poll: PollStation): Promise<void
 }
 
 /**
- * Ensures all 3 official PRESET_POLLS and their canonical options exist in Supabase DB,
- * deleting any contaminated/wrong option rows while preserving valid vote_counts
+ * Ensures all 3 official PRESET_POLLS are seeded once if missing in DB,
+ * without ever overwriting Master Operator edits to titles, themes, descriptions, or candidate photos.
  */
 export async function ensurePresetPollsSeeded(): Promise<void> {
   if (!isSupabaseConfigured || !supabase) return;
@@ -417,7 +415,7 @@ export async function ensurePresetPollsSeeded(): Promise<void> {
       const missingPolls = PRESET_POLLS.filter((p) => !existingById.has(p.id)).map((p) => ({
         id: p.id,
         title: p.title,
-        description: p.description,
+        description: encodePollDescriptionWithTheme(p.description, p.theme, p.id),
         category: p.category || 'public',
         max_voters: p.maxVoters || 100,
         duration_hours: Math.max(1, Math.round(p.durationHours || 720)),
@@ -449,8 +447,8 @@ export async function ensurePresetPollsSeeded(): Promise<void> {
         }
       }
 
-      // 2. Verify, repair any contaminated rows, and seed missing canonical options for all 3 official polls
-      await repairOfficialPresetOptions(presetIds);
+      // 2. Seed options ONLY for official polls that have 0 option rows in DB
+      await seedMissingOfficialPresetOptionsOnly(presetIds);
 
       // 3. Ensure Featured Cinema Poll ('poll-cinema-tolerance') is seeded once if missing (never overwriting user edits or vote_counts)
       if (!isFeaturedCinemaPollDeletedLocally()) {
@@ -605,9 +603,46 @@ export async function ensurePresetPollsSeeded(): Promise<void> {
   return presetSeedPromise;
 }
 
+function buildOfficialStationFromDb(
+  presetMatch: PollStation,
+  row: any | null,
+  optionRows: any[],
+  localMatch?: PollStation
+): PollStation {
+  const permanent = isPollPermanent(presetMatch);
+  const rawRowDesc = row && typeof row.description === 'string' ? row.description : undefined;
+  const parsed = parsePollThemeAndDescription(
+    rawRowDesc !== undefined ? rawRowDesc : localMatch?.description ?? presetMatch.description,
+    localMatch?.theme ?? presetMatch.theme,
+    presetMatch.id
+  );
+  const resolvedTitle =
+    (row && typeof row.title === 'string' && row.title.trim()) ||
+    localMatch?.title ||
+    presetMatch.title;
+  const resolvedDesc =
+    rawRowDesc !== undefined
+      ? parsed.cleanDescription
+      : localMatch?.description ?? presetMatch.description;
+  const resolvedTheme = parsed.hasExplicitTag
+    ? parsed.theme
+    : normalizePollTheme(localMatch?.theme ?? presetMatch.theme, presetMatch.id);
+
+  return {
+    ...presetMatch,
+    title: resolvedTitle,
+    description: resolvedDesc,
+    theme: resolvedTheme,
+    isPermanent: permanent,
+    expiresAt: permanent ? undefined : presetMatch.expiresAt,
+    resultVisibility: 'realtime',
+    candidates: mergeOfficialPresetCandidates(presetMatch, optionRows || []),
+  };
+}
+
 /**
  * 2. Fetch public polls list from Supabase (category <> 'private')
- * Repairs/seeds official preset polls first, reads live poll_options counts, and keeps PRESET_POLLS as source of truth
+ * Prioritizes DB-saved titles, themes, descriptions, and candidate photos over hardcoded PRESET_POLLS defaults
  */
 export async function fetchVoteversePolls(): Promise<PollStation[]> {
   const localPolls = getAllPolls();
@@ -748,16 +783,14 @@ export async function fetchVoteversePolls(): Promise<PollStation[]> {
           ? overrideClosedAt
           : dbExpiresAt;
 
-      // For official preset polls, ALWAYS use PRESET_POLLS as source of truth and merge only valid DB vote_counts
+      // Official preset polls: DB-first title/description/theme/candidates with PRESET_POLLS fallback
       if (presetMatch) {
-        const permanent = isPollPermanent(presetMatch);
-        return {
-          ...presetMatch,
-          isPermanent: permanent,
-          expiresAt: permanent ? undefined : presetMatch.expiresAt,
-          resultVisibility: 'realtime',
-          candidates: mergeOfficialPresetCandidates(presetMatch, rawOptionsMap[pollIdStr] || []),
-        };
+        return buildOfficialStationFromDb(
+          presetMatch,
+          row,
+          rawOptionsMap[pollIdStr] || [],
+          localMatch
+        );
       }
 
       const candidates = (optionsMap[pollIdStr] || []).sort(
@@ -770,17 +803,25 @@ export async function fetchVoteversePolls(): Promise<PollStation[]> {
         candidates.length > 0
           ? candidates.map((c) => {
               const localCand = localCandById.get(c.id);
+              const explicitlyDeleted =
+                isDeletedImageSentinel(c.imageUrl) ||
+                (!c.imageUrl && isLocalCandidatePosterDeleted(c.id));
               return {
                 ...c,
-                imageUrl: c.imageUrl || getLocalCandidatePoster(c.id) || localCand?.imageUrl,
-                imageCrop: c.imageCrop || localCand?.imageCrop,
+                imageUrl: explicitlyDeleted
+                  ? undefined
+                  : sanitizeCandidateImageUrl(c.imageUrl) ||
+                    getLocalCandidatePoster(c.id) ||
+                    sanitizeCandidateImageUrl(localCand?.imageUrl),
+                imageCrop: explicitlyDeleted ? undefined : c.imageCrop || localCand?.imageCrop,
               };
             })
           : localMatch?.candidates || [];
 
       const { theme, cleanDescription } = parsePollThemeAndDescription(
         row.description,
-        row.theme ?? localMatch?.theme
+        row.theme ?? localMatch?.theme,
+        pollIdStr
       );
 
       const station: PollStation = {
@@ -833,13 +874,14 @@ export async function fetchVoteversePolls(): Promise<PollStation[]> {
 
     PRESET_POLLS.forEach((preset) => {
       if (!remoteIds.has(preset.id)) {
-        const permanent = isPollPermanent(preset);
-        merged.push({
-          ...preset,
-          isPermanent: permanent,
-          expiresAt: permanent ? undefined : preset.expiresAt,
-          candidates: mergeOfficialPresetCandidates(preset, rawOptionsMap[preset.id] || []),
-        });
+        merged.push(
+          buildOfficialStationFromDb(
+            preset,
+            null,
+            rawOptionsMap[preset.id] || [],
+            localPollsById.get(preset.id)
+          )
+        );
       }
     });
     localPolls
@@ -876,18 +918,12 @@ function mapDbPollRowToStation(row: any, optionRows: any[]): PollStation {
       : dbExpiresAt;
 
   if (presetMatch) {
-    const permanent = isPollPermanent(presetMatch);
-    return {
-      ...presetMatch,
-      isPermanent: permanent,
-      expiresAt: permanent ? undefined : presetMatch.expiresAt,
-      resultVisibility: 'realtime',
-      candidates: mergeOfficialPresetCandidates(presetMatch, optionRows),
-    };
+    return buildOfficialStationFromDb(presetMatch, row, optionRows, localMatch);
   }
 
   const candidates: Candidate[] = (optionRows || [])
     .map((opt: any) => {
+      const optId = String(opt.id);
       const symbolNumber =
         Number(opt.symbol_number ?? opt.sort_order ?? opt.symbolNumber) || 1;
       const { party, subtitle } = parseOptionPartyAndSubtitle(
@@ -895,9 +931,18 @@ function mapDbPollRowToStation(row: any, optionRows: any[]): PollStation {
         opt.subtitle,
         symbolNumber
       );
-      const localCandMatch = (localMatch?.candidates || []).find((lc) => lc.id === String(opt.id));
+      const localCandMatch = (localMatch?.candidates || []).find((lc) => lc.id === optId);
+      const rawDbImg =
+        typeof opt.image_url === 'string' && opt.image_url.trim()
+          ? opt.image_url.trim()
+          : typeof opt.imageUrl === 'string' && opt.imageUrl.trim()
+          ? opt.imageUrl.trim()
+          : undefined;
+      const explicitlyDeleted =
+        isDeletedImageSentinel(rawDbImg) ||
+        (!rawDbImg && isLocalCandidatePosterDeleted(optId));
       return {
-        id: String(opt.id),
+        id: optId,
         symbolNumber,
         party,
         title: opt.title || '후보',
@@ -906,13 +951,12 @@ function mapDbPollRowToStation(row: any, optionRows: any[]): PollStation {
         accentBg: opt.accent_bg || opt.accentBg || '#3b82f6',
         description: opt.description || subtitle || '',
         votes: Number(opt.vote_count !== undefined ? opt.vote_count : opt.votes) || 0,
-        imageUrl:
-          typeof opt.image_url === 'string' && opt.image_url.trim()
-            ? opt.image_url.trim()
-            : typeof opt.imageUrl === 'string' && opt.imageUrl.trim()
-            ? opt.imageUrl.trim()
-            : getLocalCandidatePoster(String(opt.id)) || localCandMatch?.imageUrl,
-        imageCrop: localCandMatch?.imageCrop,
+        imageUrl: explicitlyDeleted
+          ? undefined
+          : sanitizeCandidateImageUrl(rawDbImg) ||
+            getLocalCandidatePoster(optId) ||
+            sanitizeCandidateImageUrl(localCandMatch?.imageUrl),
+        imageCrop: explicitlyDeleted ? undefined : localCandMatch?.imageCrop,
       };
     })
     .sort((a, b) => a.symbolNumber - b.symbolNumber);
@@ -920,7 +964,8 @@ function mapDbPollRowToStation(row: any, optionRows: any[]): PollStation {
   const isOfficial = row.category === 'official';
   const { theme, cleanDescription } = parsePollThemeAndDescription(
     row.description,
-    row.theme ?? localMatch?.theme
+    row.theme ?? localMatch?.theme,
+    pollIdStr
   );
 
   return hydrateFeaturedCinemaPollDefaults({
@@ -960,7 +1005,7 @@ export async function fetchPollById(pollId: string): Promise<PollStation | null>
   const localMatch = getAllPolls().find((p) => p.id === trimmed && !isRemovedOfficialPoll(p));
 
   if (!isSupabaseConfigured || !supabase) {
-    return presetMatch || localMatch || null;
+    return localMatch || presetMatch || null;
   }
 
   try {
@@ -972,25 +1017,18 @@ export async function fetchPollById(pollId: string): Promise<PollStation | null>
 
     if (error) {
       console.warn('[fetchPollById query warning]', error.message);
-      return presetMatch || localMatch || null;
+      return localMatch || presetMatch || null;
     }
 
     if (!pollRow) {
-      // Official preset poll may not be seeded yet; still merge any live option rows
+      // Official preset poll may not be seeded yet; still merge any live option rows & local overrides
       if (presetMatch) {
         const { data: optionRows } = await supabase
           .from('poll_options')
           .select('*')
           .eq('poll_id', trimmed)
           .order('symbol_number', { ascending: true });
-        const permanent = isPollPermanent(presetMatch);
-        return {
-          ...presetMatch,
-          isPermanent: permanent,
-          expiresAt: permanent ? undefined : presetMatch.expiresAt,
-          resultVisibility: 'realtime',
-          candidates: mergeOfficialPresetCandidates(presetMatch, optionRows || []),
-        };
+        return buildOfficialStationFromDb(presetMatch, null, optionRows || [], localMatch);
       }
 
       // Featured cinema poll opened directly via ?poll=poll-cinema-tolerance before initial seed
@@ -1102,8 +1140,7 @@ export async function findPrivatePollByAccessCode(code: string): Promise<PollSta
 }
 
 /**
- * Fetch authoritative candidate vote counts from Supabase poll_options table
- * For official preset polls, always keeps PRESET_POLLS candidate metadata as source of truth
+ * Fetch authoritative candidate vote counts & metadata from Supabase poll_options table
  */
 export async function fetchPollTalliesFromDB(
   pollId: string,
@@ -1116,8 +1153,9 @@ export async function fetchPollTalliesFromDB(
   try {
     const { data, error } = await supabase
       .from('poll_options')
-      .select('id, symbol_number, sort_order, title, vote_count')
-      .eq('poll_id', pollId);
+      .select('*')
+      .eq('poll_id', pollId)
+      .order('symbol_number', { ascending: true });
 
     if (error || !data) {
       return null;
@@ -1636,11 +1674,10 @@ export async function castVote(
 
   try {
     // a) Ensure current poll & candidates exist in public.polls and public.poll_options
-    //    For official preset polls, always use PRESET_POLLS as authoritative source
     const resolvedPoll =
-      PRESET_POLLS.find((p) => p.id === pollId) ||
       pollData ||
-      getAllPolls().find((p) => p.id === pollId);
+      getAllPolls().find((p) => p.id === pollId) ||
+      PRESET_POLLS.find((p) => p.id === pollId);
     if (resolvedPoll) {
       await ensurePollAndOptionsExist(resolvedPoll);
     } else {
@@ -2665,6 +2702,18 @@ export function subscribeGuestbookRealtime(
  * Immediate Poll Close & Realtime Poll Metadata Sync
  * ---------------------------------------------------------------------------
  */
+export function verifyPollOperatorPin(
+  inputPin: string,
+  poll?: Pick<PollStation, 'adminPin'> | null
+): boolean {
+  const trimmed = (inputPin || '').trim();
+  if (!trimmed) return false;
+  const pollPin = (poll?.adminPin || '').trim();
+  if (pollPin && trimmed === pollPin) return true;
+  if (verifyMasterAdminPin(trimmed)) return true;
+  return false;
+}
+
 export async function closePollNow(
   pollId: string,
   pollData?: PollStation,
@@ -2680,23 +2729,20 @@ export async function closePollNow(
     };
   }
 
-  // 2. Verify creator ownership or matching admin PIN
+  // 2. Verify creator ownership, Master Admin Mode, or matching admin PIN
   const authUid = await ensureAnonymousAuth();
   const resolvedPoll: PollStation =
     pollData ||
     getAllPolls().find((p) => p.id === pollId) ||
     ({ id: pollId, title: '', description: '', category: 'public', candidates: [], createdAt: '' } as PollStation);
 
-  const pinMatched = Boolean(
-    options?.adminPin &&
-      resolvedPoll.adminPin &&
-      options.adminPin.trim() === resolvedPoll.adminPin.trim()
-  );
+  const pinMatched = verifyPollOperatorPin(options?.adminPin || '', resolvedPoll);
   if (pinMatched) {
     unlockPollAdminSession(pollId);
   }
 
-  const authorized = pinMatched || isPollOwnerOrAdmin(resolvedPoll, authUid);
+  const authorized =
+    isMasterAdminModeActive() || pinMatched || isPollOwnerOrAdmin(resolvedPoll, authUid);
   if (!authorized) {
     return {
       success: false,
@@ -2763,61 +2809,94 @@ export async function closePollNow(
   return { success: true, expiresAt: closedAt, dbSynced, error: errorMsg };
 }
 
+export interface UpdatePollCandidatesOptions {
+  adminPin?: string;
+  basePoll?: PollStation;
+  isMasterAdmin?: boolean;
+  deletedPhotoIds?: string[];
+  pollMeta?: {
+    title?: string;
+    description?: string;
+    theme?: PollTheme;
+  };
+}
+
+export interface PollMetaRealtimePayload {
+  title?: string;
+  description?: string;
+  theme?: PollTheme;
+}
+
 /**
- * Updates candidate posters, titles, director/genre (party), and synopses (subtitle) in DB poll_options
- * while 100% preserving every existing candidate's vote_count and votes records.
- * Always writes symbol_number, sort_order, and image_url on every row to prevent DB constraint errors.
+ * Updates poll metadata (title, description, theme) and candidate photos/posters, titles,
+ * party/genre, synopses, and symbol ordering in DB polls & poll_options while 100% preserving
+ * every existing candidate's vote_count.
+ * Official polls require active Master Operator authentication.
  */
 export async function updatePollCandidates(
   pollId: string,
   updatedCandidates: Candidate[],
-  options?: { adminPin?: string; basePoll?: PollStation }
-): Promise<{ success: boolean; candidates: Candidate[]; error?: string }> {
+  options?: UpdatePollCandidatesOptions
+): Promise<{
+  success: boolean;
+  candidates: Candidate[];
+  pollMeta?: { title: string; description: string; theme: PollTheme };
+  error?: string;
+}> {
   const trimmedPollId = (pollId || '').trim();
   if (!trimmedPollId) {
     return { success: false, candidates: updatedCandidates, error: '유효하지 않은 투표소 ID입니다.' };
-  }
-
-  if (isProtectedOfficialPoll(options?.basePoll) || OFFICIAL_PRESET_POLL_IDS.has(trimmedPollId)) {
-    return {
-      success: false,
-      candidates: updatedCandidates,
-      error: '기본 공식 투표소의 후보는 수정할 수 없습니다.',
-    };
   }
 
   if (!updatedCandidates || updatedCandidates.length < 2) {
     return {
       success: false,
       candidates: updatedCandidates || [],
-      error: '최소 2개 이상의 후보(상영작)가 필요합니다.',
+      error: '최소 2개 이상의 후보가 필요합니다.',
+    };
+  }
+
+  const isOfficialTarget =
+    isProtectedOfficialPoll(options?.basePoll) || OFFICIAL_PRESET_POLL_IDS.has(trimmedPollId);
+  const masterAuthorized =
+    Boolean(options?.isMasterAdmin) ||
+    isMasterAdminModeActive() ||
+    verifyMasterAdminPin(options?.adminPin || '');
+
+  if (isOfficialTarget && !masterAuthorized) {
+    return {
+      success: false,
+      candidates: updatedCandidates,
+      error: '공식 투표소는 마스터 운영자 모드에서만 수정할 수 있습니다.',
     };
   }
 
   const authUid = await ensureAnonymousAuth();
   const resolvedPoll: PollStation | undefined =
-    options?.basePoll || getAllPolls().find((p) => p.id === trimmedPollId);
+    options?.basePoll ||
+    getAllPolls().find((p) => p.id === trimmedPollId) ||
+    PRESET_POLLS.find((p) => p.id === trimmedPollId);
 
-  const pinMatched = Boolean(
-    options?.adminPin &&
-      resolvedPoll?.adminPin &&
-      options.adminPin.trim() === resolvedPoll.adminPin.trim()
-  );
-  if (pinMatched) {
-    unlockPollAdminSession(trimmedPollId);
+  if (!isOfficialTarget) {
+    const pinMatched = verifyPollOperatorPin(options?.adminPin || '', resolvedPoll);
+    if (pinMatched) {
+      unlockPollAdminSession(trimmedPollId);
+    }
+
+    const authorized =
+      masterAuthorized ||
+      pinMatched ||
+      (resolvedPoll ? isPollOwnerOrAdmin(resolvedPoll, authUid) : false);
+    if (!authorized) {
+      return {
+        success: false,
+        candidates: updatedCandidates,
+        error: '개설자 관리 비밀번호(숫자 4자리) 인증 후 투표소 및 후보를 수정할 수 있습니다.',
+      };
+    }
   }
 
-  const authorized =
-    pinMatched || (resolvedPoll ? isPollOwnerOrAdmin(resolvedPoll, authUid) : false);
-  if (!authorized) {
-    return {
-      success: false,
-      candidates: updatedCandidates,
-      error: '개설자 관리 비밀번호(숫자 4자리) 인증 후 포스터 및 후보를 수정할 수 있습니다.',
-    };
-  }
-
-  // Fetch authoritative live vote_count map from DB so existing tallies are NEVER reset
+  // Fetch authoritative live vote_count map from DB so existing tallies are NEVER reset on save
   const existingVoteCounts = new Map<string, number>();
   const existingDbIds = new Set<string>();
   if (isSupabaseConfigured && supabase) {
@@ -2848,6 +2927,9 @@ export async function updatePollCandidates(
     '#EA580C',
   ];
 
+  const deletedInputSet = new Set(options?.deletedPhotoIds || []);
+  const explicitDeletedFinalIds = new Set<string>();
+
   const normalizedCandidates: Candidate[] = updatedCandidates.map((c, idx) => {
     const symbolNumber = idx + 1;
     const candidateId =
@@ -2860,8 +2942,18 @@ export async function updatePollCandidates(
     const cleanTitle = (c.title || '').trim() || `후보 ${symbolNumber}`;
     const cleanParty = (c.party || '').trim() || `기호 ${symbolNumber}번`;
     const cleanSubtitle = (c.subtitle ?? c.description ?? '').trim();
-    const cleanImageUrl =
-      typeof c.imageUrl === 'string' && c.imageUrl.trim() ? c.imageUrl.trim() : undefined;
+
+    const isPhotoDeleted =
+      (c.id && deletedInputSet.has(c.id)) ||
+      deletedInputSet.has(candidateId) ||
+      isDeletedImageSentinel(c.imageUrl);
+
+    const cleanImageUrl = isPhotoDeleted ? undefined : sanitizeCandidateImageUrl(c.imageUrl);
+    const cleanImageCrop = isPhotoDeleted || cleanImageUrl ? undefined : c.imageCrop;
+
+    if (isPhotoDeleted && !cleanImageUrl) {
+      explicitDeletedFinalIds.add(candidateId);
+    }
 
     return {
       ...c,
@@ -2875,27 +2967,72 @@ export async function updatePollCandidates(
       accentBg: c.accentBg || DEFAULT_ACCENTS[idx % DEFAULT_ACCENTS.length],
       votes: preservedVotes,
       imageUrl: cleanImageUrl,
+      imageCrop: cleanImageCrop,
     };
   });
 
-  // Always save locally immediately (updates localStorage custom polls & vps_candidate_posters_v1)
+  const nextTitle =
+    (options?.pollMeta?.title !== undefined ? options.pollMeta.title.trim() : resolvedPoll?.title) ||
+    resolvedPoll?.title ||
+    '투표소';
+  const nextDescription =
+    options?.pollMeta?.description !== undefined
+      ? options.pollMeta.description.trim()
+      : resolvedPoll?.description ?? '';
+  const nextTheme = normalizePollTheme(
+    options?.pollMeta?.theme ?? resolvedPoll?.theme,
+    trimmedPollId
+  );
+
+  // Persist locally immediately (updates official overrides / custom polls & vps_candidate_posters_v1)
   if (resolvedPoll) {
-    savePoll({
-      ...resolvedPoll,
-      candidates: normalizedCandidates,
-    });
+    savePoll(
+      {
+        ...resolvedPoll,
+        title: nextTitle,
+        description: nextDescription,
+        theme: nextTheme,
+        candidates: normalizedCandidates,
+      },
+      normalizedCandidates.map((c) => ({
+        id: c.id,
+        imageUrl: c.imageUrl,
+        photoDeleted: explicitDeletedFinalIds.has(c.id),
+      }))
+    );
   }
 
   if (!isSupabaseConfigured || !supabase) {
-    return { success: true, candidates: normalizedCandidates };
+    return {
+      success: true,
+      candidates: normalizedCandidates,
+      pollMeta: { title: nextTitle, description: nextDescription, theme: nextTheme },
+    };
   }
 
   try {
     if (resolvedPoll) {
       await ensurePollAndOptionsExist({
         ...resolvedPoll,
+        title: nextTitle,
+        description: nextDescription,
+        theme: nextTheme,
         candidates: normalizedCandidates,
       });
+    }
+
+    // Update poll title & encoded theme description in public.polls
+    const encodedDesc = encodePollDescriptionWithTheme(nextDescription, nextTheme, trimmedPollId);
+    const { error: pollUpdateErr } = await supabase
+      .from('polls')
+      .update({
+        title: nextTitle,
+        description: encodedDesc,
+      })
+      .eq('id', trimmedPollId);
+
+    if (pollUpdateErr) {
+      console.warn('[updatePollCandidates polls update warning]', pollUpdateErr.message);
     }
 
     // Delete any removed option rows (only IDs no longer present; kept options & their votes stay intact)
@@ -2932,7 +3069,9 @@ export async function updatePollCandidates(
       badge_color: c.badgeColor || 'blue',
       accent_bg: c.accentBg || '#0284C7',
       vote_count: c.votes,
-      image_url: c.imageUrl || null,
+      image_url: explicitDeletedFinalIds.has(c.id)
+        ? DELETED_IMAGE_SENTINEL
+        : c.imageUrl || null,
     }));
 
     const { error: upsertErr } = await upsertPollOptionsSafe(optionRows);
@@ -2940,7 +3079,7 @@ export async function updatePollCandidates(
       return {
         success: false,
         candidates: normalizedCandidates,
-        error: `후보 포스터 DB 저장 중 오류가 발생했습니다: ${upsertErr.message}`,
+        error: `후보 정보 DB 저장 중 오류가 발생했습니다: ${upsertErr.message}`,
       };
     }
 
@@ -2948,11 +3087,14 @@ export async function updatePollCandidates(
       resolvedPoll && trimmedPollId === FEATURED_CINEMA_POLL_ID
         ? hydrateFeaturedCinemaPollDefaults({
             ...resolvedPoll,
+            title: nextTitle,
+            description: nextDescription,
+            theme: nextTheme,
             candidates: normalizedCandidates,
           }).candidates
         : normalizedCandidates;
 
-    // Broadcast immediate candidate/poster refresh to all active rooms & lobbies
+    // Broadcast immediate candidate/poster & metadata refresh to all active rooms & lobbies
     const metaChannel = supabase.channel('voteverse_polls_meta_tx');
     metaChannel.subscribe(async (status) => {
       if (status === 'SUBSCRIBED') {
@@ -2960,7 +3102,13 @@ export async function updatePollCandidates(
           await metaChannel.send({
             type: 'broadcast',
             event: 'poll_candidates_updated',
-            payload: { pollId: trimmedPollId, candidates: hydratedResult },
+            payload: {
+              pollId: trimmedPollId,
+              candidates: hydratedResult,
+              title: nextTitle,
+              description: nextDescription,
+              theme: nextTheme,
+            },
           });
         } catch {
           // ignore broadcast glitch
@@ -2972,20 +3120,159 @@ export async function updatePollCandidates(
       }
     });
 
-    return { success: true, candidates: hydratedResult };
+    return {
+      success: true,
+      candidates: hydratedResult,
+      pollMeta: { title: nextTitle, description: nextDescription, theme: nextTheme },
+    };
   } catch (err: any) {
     console.warn('[updatePollCandidates exception]', err);
     return {
       success: false,
       candidates: normalizedCandidates,
-      error: err?.message || '후보 정보 업데이트 중 네트워크 오류가 발생했습니다.',
+      error: err?.message || '투표소 업데이트 중 네트워크 오류가 발생했습니다.',
+    };
+  }
+}
+
+/**
+ * Resets all vote records (`public.votes`) and resets every candidate's `vote_count` to 0
+ * for the target poll (`public.poll_options`).
+ * Official polls require active Master Operator authentication.
+ */
+export async function resetPollVotesToZero(
+  pollId: string,
+  basePoll?: PollStation,
+  options?: { adminPin?: string; isMasterAdmin?: boolean }
+): Promise<{ success: boolean; candidates: Candidate[]; error?: string }> {
+  const trimmedPollId = (pollId || '').trim();
+  const resolvedPoll =
+    basePoll ||
+    getAllPolls().find((p) => p.id === trimmedPollId) ||
+    PRESET_POLLS.find((p) => p.id === trimmedPollId);
+
+  if (!trimmedPollId || !resolvedPoll) {
+    return { success: false, candidates: [], error: '유효하지 않은 투표소입니다.' };
+  }
+
+  const isOfficialTarget =
+    isProtectedOfficialPoll(resolvedPoll) || OFFICIAL_PRESET_POLL_IDS.has(trimmedPollId);
+  const masterAuthorized =
+    Boolean(options?.isMasterAdmin) ||
+    isMasterAdminModeActive() ||
+    verifyMasterAdminPin(options?.adminPin || '');
+
+  if (isOfficialTarget && !masterAuthorized) {
+    return {
+      success: false,
+      candidates: resolvedPoll.candidates,
+      error: '공식 투표소의 득표수 초기화는 마스터 운영자 모드에서만 실행할 수 있습니다.',
+    };
+  }
+
+  if (!isOfficialTarget) {
+    const authUid = await ensureAnonymousAuth();
+    const pinMatched = verifyPollOperatorPin(options?.adminPin || '', resolvedPoll);
+    if (pinMatched) {
+      unlockPollAdminSession(trimmedPollId);
+    }
+    const authorized =
+      masterAuthorized || pinMatched || isPollOwnerOrAdmin(resolvedPoll, authUid);
+    if (!authorized) {
+      return {
+        success: false,
+        candidates: resolvedPoll.candidates,
+        error: '운영자 인증 후 득표수를 초기화할 수 있습니다.',
+      };
+    }
+  }
+
+  const zeroedCandidates: Candidate[] = (resolvedPoll.candidates || []).map((c, idx) => ({
+    ...c,
+    symbolNumber: c.symbolNumber || idx + 1,
+    votes: 0,
+  }));
+
+  // Clear local vote completion & tally caches immediately
+  clearLocalVoteCache(trimmedPollId);
+  resetLocalPollTallyAndChannelCaches(trimmedPollId);
+  savePoll({
+    ...resolvedPoll,
+    candidates: zeroedCandidates,
+  });
+
+  if (!isSupabaseConfigured || !supabase) {
+    return { success: true, candidates: zeroedCandidates };
+  }
+
+  try {
+    // 1. Delete all vote rows for this poll_id
+    const { error: delVotesErr } = await supabase
+      .from('votes')
+      .delete()
+      .eq('poll_id', trimmedPollId);
+    if (delVotesErr) {
+      console.warn('[resetPollVotesToZero delete votes warning]', delVotesErr.message);
+    }
+
+    // 2. Reset all poll_options.vote_count = 0 for this poll_id
+    const { error: resetOptsErr } = await supabase
+      .from('poll_options')
+      .update({ vote_count: 0 })
+      .eq('poll_id', trimmedPollId);
+
+    if (resetOptsErr) {
+      return {
+        success: false,
+        candidates: resolvedPoll.candidates,
+        error: `득표수 0표 초기화 DB 반영에 실패했습니다: ${resetOptsErr.message}`,
+      };
+    }
+
+    // 3. Broadcast immediate 0-vote reset across all active rooms & lobbies
+    const metaChannel = supabase.channel('voteverse_polls_meta_tx');
+    metaChannel.subscribe(async (status) => {
+      if (status === 'SUBSCRIBED') {
+        try {
+          await metaChannel.send({
+            type: 'broadcast',
+            event: 'poll_votes_reset',
+            payload: { pollId: trimmedPollId, candidates: zeroedCandidates },
+          });
+          await metaChannel.send({
+            type: 'broadcast',
+            event: 'poll_candidates_updated',
+            payload: { pollId: trimmedPollId, candidates: zeroedCandidates },
+          });
+        } catch {
+          // ignore
+        } finally {
+          setTimeout(() => {
+            supabase?.removeChannel(metaChannel);
+          }, 500);
+        }
+      }
+    });
+
+    return { success: true, candidates: zeroedCandidates };
+  } catch (err: any) {
+    console.warn('[resetPollVotesToZero exception]', err);
+    return {
+      success: false,
+      candidates: resolvedPoll.candidates,
+      error: err?.message || '득표수 초기화 중 네트워크 오류가 발생했습니다.',
     };
   }
 }
 
 export function subscribePollsMetaRealtime(
   onPollClosed: (pollId: string, expiresAt: number) => void,
-  onCandidatesUpdated?: (pollId: string, candidates: Candidate[]) => void
+  onCandidatesUpdated?: (
+    pollId: string,
+    candidates: Candidate[],
+    pollMeta?: PollMetaRealtimePayload
+  ) => void,
+  onPollVotesReset?: (pollId: string, candidates: Candidate[]) => void
 ): () => void {
   if (!isSupabaseConfigured || !supabase) {
     return () => {};
@@ -3002,10 +3289,13 @@ export function subscribePollsMetaRealtime(
       },
       (payload: any) => {
         const row = payload.new;
-        if (row?.id && row?.expires_at) {
+        if (!row?.id) return;
+        const pid = String(row.id);
+
+        if (row.expires_at) {
           const ts = new Date(row.expires_at).getTime();
-          if (Number.isFinite(ts)) {
-            onPollClosed(String(row.id), ts);
+          if (Number.isFinite(ts) && ts <= Date.now() + 1000) {
+            onPollClosed(pid, ts);
           }
         }
       }
@@ -3022,7 +3312,29 @@ export function subscribePollsMetaRealtime(
     })
     .on('broadcast', { event: 'poll_candidates_updated' }, ({ payload }: any) => {
       if (payload?.pollId && Array.isArray(payload.candidates)) {
-        onCandidatesUpdated?.(String(payload.pollId), payload.candidates as Candidate[]);
+        const meta: PollMetaRealtimePayload | undefined =
+          payload.title !== undefined ||
+          payload.description !== undefined ||
+          payload.theme !== undefined
+            ? {
+                ...(typeof payload.title === 'string' ? { title: payload.title } : {}),
+                ...(typeof payload.description === 'string'
+                  ? { description: payload.description }
+                  : {}),
+                ...(payload.theme
+                  ? { theme: normalizePollTheme(payload.theme, String(payload.pollId)) }
+                  : {}),
+              }
+            : undefined;
+        onCandidatesUpdated?.(String(payload.pollId), payload.candidates as Candidate[], meta);
+      }
+    })
+    .on('broadcast', { event: 'poll_votes_reset' }, ({ payload }: any) => {
+      if (payload?.pollId && Array.isArray(payload.candidates)) {
+        const pid = String(payload.pollId);
+        clearLocalVoteCache(pid);
+        resetLocalPollTallyAndChannelCaches(pid);
+        onPollVotesReset?.(pid, payload.candidates as Candidate[]);
       }
     })
     .subscribe();

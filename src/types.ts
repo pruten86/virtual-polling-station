@@ -157,9 +157,22 @@ export interface Candidate {
   imageCrop?: CandidateImageCrop;
 }
 
+export const DELETED_IMAGE_SENTINEL = '__deleted__';
+
+export function isDeletedImageSentinel(raw?: string | null): boolean {
+  return typeof raw === 'string' && raw.trim() === DELETED_IMAGE_SENTINEL;
+}
+
+export function sanitizeCandidateImageUrl(raw?: string | null): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === DELETED_IMAGE_SENTINEL) return undefined;
+  return trimmed;
+}
+
 export function hasCandidateImage(candidate?: Pick<Candidate, 'imageUrl' | 'imageCrop'> | null): boolean {
   if (!candidate) return false;
-  return Boolean((candidate.imageUrl && candidate.imageUrl.trim()) || candidate.imageCrop);
+  return Boolean(sanitizeCandidateImageUrl(candidate.imageUrl) || candidate.imageCrop);
 }
 
 export function isPhotoPollCandidates(candidates?: Candidate[] | null): boolean {
@@ -181,39 +194,99 @@ export function normalizeResultVisibility(raw: unknown): ResultVisibility {
   return raw === 'after_close' ? 'after_close' : 'realtime';
 }
 
-export type PollTheme = 'classic' | 'cinema';
+export type PollTheme = 'classic' | 'winter' | 'photo' | 'cinema';
 
 export const CINEMA_THEME_TAG = '[🎬시네마]';
+export const WINTER_THEME_TAG = '[⛄겨울]';
+export const PHOTO_THEME_TAG = '[📸포토]';
+export const CLASSIC_THEME_TAG = '[🏛️기본]';
 
-export function normalizePollTheme(raw: unknown): PollTheme {
-  return raw === 'cinema' ? 'cinema' : 'classic';
+const ALL_THEME_TAGS = [
+  CINEMA_THEME_TAG,
+  WINTER_THEME_TAG,
+  PHOTO_THEME_TAG,
+  CLASSIC_THEME_TAG,
+] as const;
+
+export function inferDefaultOfficialPollTheme(pollId?: string | null): PollTheme | undefined {
+  const id = typeof pollId === 'string' ? pollId.trim() : '';
+  if (id === 'poll-winter-snacks') return 'winter';
+  if (id === 'poll-lunch' || id === 'poll-dinner') return 'photo';
+  return undefined;
+}
+
+export function normalizePollTheme(raw: unknown, pollId?: string | null): PollTheme {
+  if (raw === 'cinema' || raw === 'winter' || raw === 'photo' || raw === 'classic') {
+    return raw;
+  }
+  return inferDefaultOfficialPollTheme(pollId) || 'classic';
 }
 
 export function parsePollThemeAndDescription(
   rawDescription?: string | null,
-  explicitTheme?: unknown
-): { theme: PollTheme; cleanDescription: string } {
+  explicitTheme?: unknown,
+  pollId?: string | null
+): { theme: PollTheme; cleanDescription: string; hasExplicitTag: boolean } {
   const raw = typeof rawDescription === 'string' ? rawDescription : '';
-  const hasTag = raw.includes(CINEMA_THEME_TAG);
-  const theme: PollTheme =
-    explicitTheme === 'cinema' || hasTag ? 'cinema' : 'classic';
-  const cleanDescription = raw
-    .split(CINEMA_THEME_TAG)
-    .join('')
-    .replace(/^\s+/, '')
-    .trim();
-  return { theme, cleanDescription };
+
+  let tagTheme: PollTheme | undefined;
+  if (raw.includes(CINEMA_THEME_TAG)) {
+    tagTheme = 'cinema';
+  } else if (raw.includes(WINTER_THEME_TAG)) {
+    tagTheme = 'winter';
+  } else if (raw.includes(PHOTO_THEME_TAG)) {
+    tagTheme = 'photo';
+  } else if (raw.includes(CLASSIC_THEME_TAG)) {
+    tagTheme = 'classic';
+  }
+
+  let cleanDescription = raw;
+  for (const tag of ALL_THEME_TAGS) {
+    if (cleanDescription.includes(tag)) {
+      cleanDescription = cleanDescription.split(tag).join('');
+    }
+  }
+  cleanDescription = cleanDescription.replace(/^\s+/, '').trim();
+
+  const resolvedTheme: PollTheme =
+    tagTheme ||
+    (explicitTheme === 'cinema' ||
+    explicitTheme === 'winter' ||
+    explicitTheme === 'photo' ||
+    explicitTheme === 'classic'
+      ? explicitTheme
+      : inferDefaultOfficialPollTheme(pollId) || 'classic');
+
+  return {
+    theme: resolvedTheme,
+    cleanDescription,
+    hasExplicitTag: Boolean(tagTheme),
+  };
 }
 
 export function encodePollDescriptionWithTheme(
   description?: string | null,
-  theme?: PollTheme | null
+  theme?: PollTheme | null,
+  pollId?: string | null
 ): string {
-  const { cleanDescription } = parsePollThemeAndDescription(description, theme);
-  if (theme === 'cinema') {
-    return cleanDescription
-      ? `${CINEMA_THEME_TAG} ${cleanDescription}`
-      : CINEMA_THEME_TAG;
+  const { cleanDescription } = parsePollThemeAndDescription(description, theme, pollId);
+  const resolvedTheme = normalizePollTheme(theme, pollId);
+  const defaultOfficialTheme = inferDefaultOfficialPollTheme(pollId);
+
+  let prefixTag = '';
+  if (resolvedTheme === 'cinema') {
+    prefixTag = CINEMA_THEME_TAG;
+  } else if (resolvedTheme === 'winter') {
+    prefixTag = WINTER_THEME_TAG;
+  } else if (resolvedTheme === 'photo') {
+    prefixTag = PHOTO_THEME_TAG;
+  } else if (resolvedTheme === 'classic' && defaultOfficialTheme && defaultOfficialTheme !== 'classic') {
+    // Explicit tag needed when an official winter/photo poll is switched to 'classic'
+    prefixTag = CLASSIC_THEME_TAG;
+  }
+
+  if (prefixTag) {
+    return cleanDescription ? `${prefixTag} ${cleanDescription}` : prefixTag;
   }
   return cleanDescription;
 }
@@ -222,7 +295,7 @@ export interface PollStation {
   id: string;
   title: string;
   description: string;
-  theme?: PollTheme; // 'classic' (default) | 'cinema'
+  theme?: PollTheme; // 'classic' | 'winter' | 'photo' | 'cinema'
   category: 'public' | 'private' | 'custom';
   accessCode?: string; // 4-digit code if private
   maxVoters?: number; // Per-channel or custom capacity (default 100)

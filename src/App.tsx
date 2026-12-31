@@ -14,6 +14,9 @@ import {
   PollStation,
   PollChannelData,
   normalizeResultVisibility,
+  normalizePollTheme,
+  isDeletedImageSentinel,
+  sanitizeCandidateImageUrl,
 } from './types';
 import { sounds, playEmoteSound } from './sound';
 import {
@@ -36,6 +39,7 @@ import {
   getPollWinnerSummary,
   formatScheduledDeadlineKorean,
   isRemovedOfficialPoll,
+  deletePollAsync,
 } from './data/presetPolls';
 import {
   ensureAnonymousAuth,
@@ -48,6 +52,8 @@ import {
   subscribeAllPollsRealtime,
   subscribePollsMetaRealtime,
   closePollNow,
+  verifyPollOperatorPin,
+  unlockPollAdminSession,
   isPollOwnerOrAdmin,
   isProtectedOfficialPoll,
   joinLobbyIndexTracker,
@@ -66,11 +72,14 @@ import {
   resetMyVote,
   clearLocalVoteCache,
   RealtimeOptionUpdatePayload,
+  verifyMasterAdminPin,
+  isMasterAdminModeActive,
+  setMasterAdminModeActive,
 } from './lib/voteverseBackend';
 
 import { AvatarSelectModal } from './components/AvatarSelectModal';
 import { PollAvatarEntryModal } from './components/PollAvatarEntryModal';
-import { EditCandidatesModal } from './components/EditCandidatesModal';
+import { EditCandidatesModal, SavedPollEditResult } from './components/EditCandidatesModal';
 import { SignatureModal } from './components/SignatureModal';
 import { BallotPaperModal } from './components/BallotPaperModal';
 import { ResultsModal } from './components/ResultsModal';
@@ -78,7 +87,7 @@ import { CertificateModal } from './components/CertificateModal';
 import { VirtualJoystick } from './components/VirtualJoystick';
 import { CollapsibleHUD } from './components/CollapsibleHUD';
 import { ExitModal } from './components/ExitModal';
-import { Plus, Minus, RotateCw, Crosshair, Loader2 } from 'lucide-react';
+import { Plus, Minus, RotateCw, Crosshair, Loader2, Lock, Crown, X } from 'lucide-react';
 
 // Pre-allocated reusable vectors for zero-GC loop
 const _playerDir = new THREE.Vector3();
@@ -127,8 +136,9 @@ function resolvePollOutfitTheme(
   poll?: Pick<PollStation, 'id' | 'theme'> | null
 ): AvatarOutfitTheme {
   if (!poll) return 'default';
-  if (poll.id === 'poll-winter-snacks') return 'winter';
-  if (poll.theme === 'cinema') return 'cinema';
+  const effTheme = normalizePollTheme(poll.theme, poll.id);
+  if (effTheme === 'winter') return 'winter';
+  if (effTheme === 'cinema') return 'cinema';
   return 'default';
 }
 
@@ -310,13 +320,14 @@ export default function App() {
     currentPollRef.current = currentPoll;
   }, [currentPoll]);
 
-  const isWinterTheme = currentPoll.id === 'poll-winter-snacks';
+  const effectivePollTheme = normalizePollTheme(currentPoll.theme, currentPoll.id);
+  const isWinterTheme = effectivePollTheme === 'winter';
   const isWinterThemeRef = useRef<boolean>(isWinterTheme);
   useEffect(() => {
     isWinterThemeRef.current = isWinterTheme;
   }, [isWinterTheme]);
 
-  const isCinemaTheme = currentPoll.theme === 'cinema' && !isWinterTheme;
+  const isCinemaTheme = effectivePollTheme === 'cinema';
   const isCinemaThemeRef = useRef<boolean>(isCinemaTheme);
   useEffect(() => {
     isCinemaThemeRef.current = isCinemaTheme;
@@ -376,7 +387,15 @@ export default function App() {
   const [isCertificateOpen, setIsCertificateOpen] = useState<boolean>(false);
   const [isExitModalOpen, setIsExitModalOpen] = useState<boolean>(false);
   const [isChangingAvatar, setIsChangingAvatar] = useState<boolean>(false);
-  const [isEditCandidatesOpen, setIsEditCandidatesOpen] = useState<boolean>(false);
+  const [isMasterAdmin, setIsMasterAdmin] = useState<boolean>(() => isMasterAdminModeActive());
+  const [isMasterPinModalOpen, setIsMasterPinModalOpen] = useState<boolean>(false);
+  const [masterPinInput, setMasterPinInput] = useState<string>('');
+  const [masterPinError, setMasterPinError] = useState<string | null>(null);
+  const [pinPromptPoll, setPinPromptPoll] = useState<PollStation | null>(null);
+  const [operatorPinInput, setOperatorPinInput] = useState<string>('');
+  const [operatorPinError, setOperatorPinError] = useState<string | null>(null);
+  const [verifiedOperatorPin, setVerifiedOperatorPin] = useState<string>('');
+  const [editingTargetPoll, setEditingTargetPoll] = useState<PollStation | null>(null);
   const [lobbyResultsPoll, setLobbyResultsPoll] = useState<{
     poll: PollStation;
     openOfficialDocs?: boolean;
@@ -485,7 +504,9 @@ export default function App() {
     const allowed =
       isActiveInRoom &&
       !isChangingAvatar &&
-      !isEditCandidatesOpen &&
+      !isMasterPinModalOpen &&
+      !pinPromptPoll &&
+      !editingTargetPoll &&
       !isSignatureOpen &&
       !isBallotPaperOpen &&
       !isResultsOpen &&
@@ -499,7 +520,9 @@ export default function App() {
   }, [
     isActiveInRoom,
     isChangingAvatar,
-    isEditCandidatesOpen,
+    isMasterPinModalOpen,
+    pinPromptPoll,
+    editingTargetPoll,
     isSignatureOpen,
     isBallotPaperOpen,
     isResultsOpen,
@@ -719,12 +742,11 @@ export default function App() {
   }, []);
 
   const mergeRealtimeCandidatePayload = useCallback(
-    (c: Candidate, payload: RealtimeOptionUpdatePayload, isOfficial?: boolean): Candidate => {
+    (c: Candidate, payload: RealtimeOptionUpdatePayload, _isOfficial?: boolean): Candidate => {
       if (c.id !== payload.optionId) return c;
-      if (isOfficial) {
-        return { ...c, votes: payload.votes };
-      }
-      const nextImg = payload.hasImageField ? payload.imageUrl || undefined : c.imageUrl;
+      const rawImg = payload.hasImageField ? payload.imageUrl : undefined;
+      const imgDeleted = payload.hasImageField && isDeletedImageSentinel(rawImg);
+      const nextImg = payload.hasImageField ? sanitizeCandidateImageUrl(rawImg) : c.imageUrl;
       return {
         ...c,
         votes: payload.votes,
@@ -737,14 +759,17 @@ export default function App() {
         ...(payload.badgeColor ? { badgeColor: payload.badgeColor } : {}),
         ...(payload.accentBg ? { accentBg: payload.accentBg } : {}),
         ...(payload.hasImageField
-          ? { imageUrl: nextImg, ...(nextImg ? { imageCrop: undefined } : {}) }
+          ? {
+              imageUrl: nextImg,
+              ...(imgDeleted || nextImg ? { imageCrop: undefined } : {}),
+            }
           : {}),
       };
     },
     []
   );
 
-  // Global Realtime subscription for all poll_options & poll close / candidate update events
+  // Global Realtime subscription for all poll_options & poll close / candidate update / 0-vote reset events
   useEffect(() => {
     const unsubscribeAll = subscribeAllPollsRealtime((payload) => {
       const { pollId } = payload;
@@ -798,20 +823,79 @@ export default function App() {
           });
         }
       },
-      (pollId, updatedCandidates) => {
+      (pollId, updatedCandidates, pollMeta) => {
         setAllPolls((prevPolls) =>
           prevPolls.map((p) =>
-            p.id === pollId ? { ...p, candidates: updatedCandidates } : p
+            p.id === pollId
+              ? {
+                  ...p,
+                  title: pollMeta?.title || p.title,
+                  description:
+                    pollMeta?.description !== undefined ? pollMeta.description : p.description,
+                  theme: pollMeta?.theme
+                    ? normalizePollTheme(pollMeta.theme, p.id)
+                    : p.theme,
+                  candidates: updatedCandidates,
+                }
+              : p
           )
         );
         if (pollId === currentPollRef.current.id) {
           setCandidates(updatedCandidates);
+          if (currentPollRef.current.isOfficial) {
+            setOfficialChannelState(
+              buildOfficialChannelState(updatedCandidates, onlineCountRef.current)
+            );
+          }
           setCurrentPoll((prev) => {
             if (prev.id !== pollId) return prev;
-            const next = { ...prev, candidates: updatedCandidates };
+            const next: PollStation = {
+              ...prev,
+              title: pollMeta?.title || prev.title,
+              description:
+                pollMeta?.description !== undefined ? pollMeta.description : prev.description,
+              theme: pollMeta?.theme
+                ? normalizePollTheme(pollMeta.theme, prev.id)
+                : prev.theme,
+              candidates: updatedCandidates,
+            };
             currentPollRef.current = next;
             return next;
           });
+        }
+      },
+      (resetPollId) => {
+        clearLocalVoteCache(resetPollId);
+        setAllPolls((prevPolls) =>
+          prevPolls.map((p) =>
+            p.id === resetPollId
+              ? { ...p, candidates: p.candidates.map((c) => ({ ...c, votes: 0 })) }
+              : p
+          )
+        );
+        if (resetPollId === currentPollRef.current.id) {
+          setCandidates((prev) => {
+            const zeroed = prev.map((c) => ({ ...c, votes: 0 }));
+            if (currentPollRef.current.isOfficial) {
+              setOfficialChannelState(buildOfficialChannelState(zeroed, onlineCountRef.current));
+            }
+            return zeroed;
+          });
+          setCurrentPoll((prev) => {
+            if (prev.id !== resetPollId) return prev;
+            const next = {
+              ...prev,
+              candidates: prev.candidates.map((c) => ({ ...c, votes: 0 })),
+            };
+            currentPollRef.current = next;
+            return next;
+          });
+          setHasVoted(false);
+          setHasBallot(false);
+          setHasStamped(false);
+          setUserVoteId(null);
+          setVoteTimestamp('');
+          setCurrentStep(1);
         }
       }
     );
@@ -890,16 +974,12 @@ export default function App() {
 
     const activePoll = currentPollRef.current;
     const presetSource = PRESET_POLLS.find((p) => p.id === activePoll.id);
-    const authoritativeCandidates = presetSource
-      ? presetSource.candidates.map((pc) => {
-          const match = activePoll.candidates.find(
-            (c) =>
-              c.id === pc.id ||
-              (c.symbolNumber === pc.symbolNumber && c.title === pc.title)
-          );
-          return match ? { ...pc, votes: match.votes } : pc;
-        })
-      : activePoll.candidates;
+    const authoritativeCandidates =
+      activePoll.candidates && activePoll.candidates.length > 0
+        ? activePoll.candidates
+        : presetSource
+        ? presetSource.candidates
+        : [];
 
     setCandidates(authoritativeCandidates);
     syncTalliesFromDB(activePoll, authoritativeCandidates);
@@ -1377,15 +1457,124 @@ export default function App() {
   const isCapacityReached = !currentPoll.isOfficial && totalVotes >= maxCapacity;
   const isCurrentPollClosed =
     !isPollPermanent(currentPoll) && Boolean(currentPoll.expiresAt && currentPoll.expiresAt <= nowTs);
-  const canCloseCurrentPoll = isPollOwnerOrAdmin(currentPoll, authUserId);
-  const canEditCurrentPollCandidates =
-    !isProtectedOfficialPoll(currentPoll) &&
-    (isPollOwnerOrAdmin(currentPoll, authUserId) || Boolean(currentPoll.adminPin));
+  const showOperatorManageButton =
+    !currentPoll.isOfficial && !isProtectedOfficialPoll(currentPoll);
   const currentWinnerSummary = getPollWinnerSummary(candidates);
 
-  // Immediately close a poll (strictly restricted to custom poll creator/admin; never official preset polls)
+  const resolveLatestPollForManage = useCallback(
+    (targetPoll: PollStation): PollStation => {
+      if (targetPoll.id === currentPollRef.current.id) {
+        return {
+          ...currentPollRef.current,
+          candidates,
+        };
+      }
+      return allPolls.find((p) => p.id === targetPoll.id) || targetPoll;
+    },
+    [allPolls, candidates]
+  );
+
+  // Toggle Super-Admin Master Operator Mode ('🔒' -> password modal -> '[👑 운영자 ON (잠금)]' -> instant lock OFF)
+  const handleToggleMasterAdmin = useCallback(() => {
+    if (isMasterAdmin) {
+      sounds.playClick();
+      setMasterAdminModeActive(false);
+      setIsMasterAdmin(false);
+      setEditingTargetPoll((prev) => (prev && isProtectedOfficialPoll(prev) ? null : prev));
+      showToast('🔒 마스터 운영자 모드가 잠금(OFF) 상태로 전환되었습니다.');
+      return;
+    }
+    sounds.playClick();
+    setMasterPinInput('');
+    setMasterPinError(null);
+    setIsMasterPinModalOpen(true);
+  }, [isMasterAdmin, showToast]);
+
+  const handleMasterPinSubmit = useCallback(
+    (e: React.FormEvent) => {
+      e.preventDefault();
+      const trimmed = masterPinInput.trim();
+      if (!trimmed) {
+        sounds.playWarning();
+        setMasterPinError('마스터 운영자 비밀번호를 입력해 주세요.');
+        return;
+      }
+      if (!verifyMasterAdminPin(trimmed)) {
+        sounds.playWarning();
+        setMasterPinError('마스터 운영자 비밀번호가 일치하지 않습니다.');
+        return;
+      }
+      sounds.playChime();
+      setMasterAdminModeActive(true);
+      setIsMasterAdmin(true);
+      setIsMasterPinModalOpen(false);
+      setMasterPinInput('');
+      setMasterPinError(null);
+      showToast('👑 마스터 운영자 모드가 활성화되었습니다. 공식 및 개설 투표소를 즉시 관리할 수 있습니다.');
+    },
+    [masterPinInput, showToast]
+  );
+
+  // Unified Poll Management Request from Lobby Cards or In-Room Top HUD
+  const handleRequestPollManage = useCallback(
+    (targetPoll: PollStation) => {
+      const resolved = resolveLatestPollForManage(targetPoll);
+      const isOfficialTarget = Boolean(resolved.isOfficial) || isProtectedOfficialPoll(resolved);
+
+      if (isMasterAdmin) {
+        sounds.playClick();
+        setVerifiedOperatorPin('');
+        setPinPromptPoll(null);
+        setOperatorPinInput('');
+        setOperatorPinError(null);
+        setEditingTargetPoll(resolved);
+        return;
+      }
+
+      // Normal mode (Master OFF): Official 3 polling stations never expose or allow management
+      if (isOfficialTarget) {
+        return;
+      }
+
+      sounds.playClick();
+      setOperatorPinInput('');
+      setOperatorPinError(null);
+      setPinPromptPoll(resolved);
+    },
+    [isMasterAdmin, resolveLatestPollForManage]
+  );
+
+  const handleOperatorPinSubmit = useCallback(
+    (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!pinPromptPoll) return;
+      const trimmedPin = operatorPinInput.trim();
+      if (!trimmedPin) {
+        sounds.playWarning();
+        setOperatorPinError('4자리 관리 비밀번호를 입력해 주세요.');
+        return;
+      }
+      if (!verifyPollOperatorPin(trimmedPin, pinPromptPoll)) {
+        sounds.playWarning();
+        setOperatorPinError('관리 비밀번호가 일치하지 않습니다.');
+        return;
+      }
+
+      sounds.playClick();
+      unlockPollAdminSession(pinPromptPoll.id);
+      const resolved = resolveLatestPollForManage(pinPromptPoll);
+      setVerifiedOperatorPin(trimmedPin);
+      setPinPromptPoll(null);
+      setOperatorPinInput('');
+      setOperatorPinError(null);
+      setEditingTargetPoll(resolved);
+    },
+    [operatorPinInput, pinPromptPoll, resolveLatestPollForManage]
+  );
+
+  // Immediately close a user-created poll (never official preset polls)
   const handleClosePollNow = useCallback(
-    async (targetPoll?: PollStation) => {
+    async (targetPoll?: PollStation, adminPinOverride?: string) => {
       const pollToClose = targetPoll || currentPollRef.current;
 
       if (isProtectedOfficialPoll(pollToClose)) {
@@ -1394,13 +1583,21 @@ export default function App() {
         return;
       }
 
-      if (!isPollOwnerOrAdmin(pollToClose, authUserId)) {
+      const pinToUse = (adminPinOverride ?? verifiedOperatorPin).trim();
+      const isPinValid = verifyPollOperatorPin(pinToUse, pollToClose);
+      if (!isMasterAdmin && !isPinValid && !isPollOwnerOrAdmin(pollToClose, authUserId)) {
         sounds.playWarning();
-        showToast('개설자(방장)만 이 투표소를 즉시 마감할 수 있습니다.');
+        showToast('운영자 관리 비밀번호 인증 후 투표를 마감할 수 있습니다.');
         return;
       }
 
-      const res = await closePollNow(pollToClose.id, pollToClose);
+      if (isMasterAdmin) {
+        unlockPollAdminSession(pollToClose.id);
+      }
+
+      const res = await closePollNow(pollToClose.id, pollToClose, {
+        adminPin: pinToUse || pollToClose.adminPin || undefined,
+      });
       if (!res.success) {
         sounds.playWarning();
         showToast(res.error || '투표 마감 권한이 없습니다.');
@@ -1411,10 +1608,17 @@ export default function App() {
         prev.map((p) => (p.id === pollToClose.id ? { ...p, expiresAt: res.expiresAt } : p))
       );
       if (pollToClose.id === currentPollRef.current.id) {
-        setCurrentPoll((prev) => ({ ...prev, expiresAt: res.expiresAt }));
+        setCurrentPoll((prev) => {
+          const next = { ...prev, expiresAt: res.expiresAt };
+          currentPollRef.current = next;
+          return next;
+        });
         setIsSignatureOpen(false);
         setIsBallotPaperOpen(false);
       }
+      setEditingTargetPoll((prev) =>
+        prev && prev.id === pollToClose.id ? { ...prev, expiresAt: res.expiresAt } : prev
+      );
       setLobbyResultsPoll((prev) =>
         prev && prev.poll.id === pollToClose.id
           ? { ...prev, poll: { ...prev.poll, expiresAt: res.expiresAt } }
@@ -1424,7 +1628,7 @@ export default function App() {
       sounds.playChime();
       showToast(`🏁 [${pollToClose.title}] 투표가 마감되어 개표가 확정되었습니다!`);
     },
-    [showToast, authUserId]
+    [showToast, authUserId, verifiedOperatorPin, isMasterAdmin]
   );
 
   // Alias for digital certificate modal visibility
@@ -2526,24 +2730,27 @@ export default function App() {
     }
   }, [avatarType, syncLocalPlayerNameTag]);
 
-  // Normalize official preset poll metadata while retaining live candidate vote counts
+  // Normalize official preset poll metadata while prioritizing DB/edited title, description, theme, and candidate photos
   const normalizeTargetPoll = useCallback((selectedPoll: PollStation): PollStation => {
     const presetMatch = PRESET_POLLS.find((p) => p.id === selectedPoll.id);
-    if (!presetMatch) return selectedPoll;
+    if (!presetMatch) {
+      return {
+        ...selectedPoll,
+        theme: normalizePollTheme(selectedPoll.theme, selectedPoll.id),
+      };
+    }
+    const hasSelectedCandidates =
+      Array.isArray(selectedPoll.candidates) && selectedPoll.candidates.length > 0;
     return {
       ...presetMatch,
+      ...selectedPoll,
+      isOfficial: true,
+      theme: normalizePollTheme(selectedPoll.theme ?? presetMatch.theme, selectedPoll.id),
       isPermanent: isPollPermanent(presetMatch),
       expiresAt: isPollPermanent(presetMatch)
         ? undefined
-        : presetMatch.expiresAt ?? selectedPoll.expiresAt,
-      candidates: presetMatch.candidates.map((pc) => {
-        const match = (selectedPoll.candidates || []).find(
-          (c) =>
-            c.id === pc.id ||
-            (c.symbolNumber === pc.symbolNumber && c.title === pc.title)
-        );
-        return match ? { ...pc, votes: match.votes } : pc;
-      }),
+        : selectedPoll.expiresAt ?? presetMatch.expiresAt,
+      candidates: hasSelectedCandidates ? selectedPoll.candidates : presetMatch.candidates,
     };
   }, []);
 
@@ -2600,7 +2807,11 @@ export default function App() {
     setIsCertificateOpen(false);
     setIsExitModalOpen(false);
     setIsChangingAvatar(false);
-    setIsEditCandidatesOpen(false);
+    setPinPromptPoll(null);
+    setOperatorPinInput('');
+    setOperatorPinError(null);
+    setVerifiedOperatorPin('');
+    setEditingTargetPoll(null);
     setLobbyResultsPoll(null);
     setActiveZoneNear(null);
     isAvatarSpawnedRef.current = false;
@@ -2616,18 +2827,58 @@ export default function App() {
     setEntryStage('lobby');
   }, []);
 
+  const handleDeleteTargetPoll = useCallback(
+    async (pollArg?: PollStation) => {
+      const targetPoll = pollArg || editingTargetPoll || currentPollRef.current;
+      if (isProtectedOfficialPoll(targetPoll)) {
+        sounds.playWarning();
+        showToast('기본 공식 투표소는 삭제할 수 없습니다.');
+        return;
+      }
+
+      await deletePollAsync(targetPoll.id);
+      const remaining = allPolls.filter(
+        (p) => p.id !== targetPoll.id && !isRemovedOfficialPoll(p)
+      );
+      const nextList =
+        remaining.length > 0
+          ? remaining
+          : getAllPolls().filter((p) => p.id !== targetPoll.id && !isRemovedOfficialPoll(p));
+      setAllPolls(nextList);
+      setEditingTargetPoll(null);
+
+      const wasCurrentRoomPoll = targetPoll.id === currentPollRef.current.id;
+      if (wasCurrentRoomPoll && nextList[0]) {
+        currentPollRef.current = nextList[0];
+        setCurrentPoll(nextList[0]);
+        setCandidates(nextList[0].candidates);
+      }
+      sounds.playClick();
+      if (entryStage !== 'lobby' && wasCurrentRoomPoll) {
+        handleReturnToLobby();
+      }
+      showToast(`🗑️ [${targetPoll.title}] 투표소가 삭제되었습니다.`);
+    },
+    [allPolls, editingTargetPoll, entryStage, handleReturnToLobby, showToast]
+  );
+
   // Select a poll from Lobby ('lobby') -> immediately enter the 3D Polling Station with unspawned avatar & simple floating popup
   const handleSelectPollForEntry = useCallback(
     (selectedPoll: PollStation) => {
       const normalizedPoll = normalizeTargetPoll(selectedPoll);
+      const nextEffectiveTheme = normalizePollTheme(normalizedPoll.theme, normalizedPoll.id);
       const nextOutfitTheme = resolvePollOutfitTheme(normalizedPoll);
       const isNewPoll = normalizedPoll.id !== currentPollRef.current.id;
       currentPollRef.current = normalizedPoll;
-      isWinterThemeRef.current = nextOutfitTheme === 'winter';
-      isCinemaThemeRef.current = nextOutfitTheme === 'cinema';
+      isWinterThemeRef.current = nextEffectiveTheme === 'winter';
+      isCinemaThemeRef.current = nextEffectiveTheme === 'cinema';
       outfitThemeRef.current = nextOutfitTheme;
       setIsChangingAvatar(false);
-      setIsEditCandidatesOpen(false);
+      setPinPromptPoll(null);
+      setOperatorPinInput('');
+      setOperatorPinError(null);
+      setVerifiedOperatorPin('');
+      setEditingTargetPoll(null);
       setCurrentPoll(normalizedPoll);
       setCandidates(normalizedPoll.candidates);
 
@@ -2899,6 +3150,9 @@ export default function App() {
           onUnlockPrivatePoll={handleUnlockPrivatePoll}
           onPollsUpdated={handlePollsUpdated}
           onCopyInviteLink={handleCopyPollInviteLink}
+          isMasterAdmin={isMasterAdmin}
+          onToggleMasterAdmin={handleToggleMasterAdmin}
+          onOpenPollManage={handleRequestPollManage}
           onOpenResultsDirect={(poll, openOfficialDocs) => {
             setLobbyResultsPoll({ poll, openOfficialDocs });
             fetchPollTalliesFromDB(poll.id, poll.candidates).then((fresh) => {
@@ -2944,7 +3198,6 @@ export default function App() {
         const isLobbyPollClosed =
           !isPollPermanent(syncedLobbyPoll) &&
           Boolean(syncedLobbyPoll.expiresAt && syncedLobbyPoll.expiresAt <= nowTs);
-        const canCloseLobbyPoll = isPollOwnerOrAdmin(syncedLobbyPoll, authUserId);
         const lobbyChannelState = syncedLobbyPoll.isOfficial
           ? buildOfficialChannelState(
               syncedLobbyPoll.candidates,
@@ -2956,7 +3209,7 @@ export default function App() {
           <ResultsModal
             candidates={syncedLobbyPoll.candidates}
             pollTitle={syncedLobbyPoll.title}
-            pollTheme={syncedLobbyPoll.theme}
+            pollTheme={normalizePollTheme(syncedLobbyPoll.theme, syncedLobbyPoll.id)}
             pollId={syncedLobbyPoll.id}
             nickname={nickname}
             maxVoters={syncedLobbyPoll.maxVoters || 100}
@@ -2965,12 +3218,9 @@ export default function App() {
             expiresAt={syncedLobbyPoll.expiresAt}
             isPermanent={isPollPermanent(syncedLobbyPoll)}
             resultVisibility={syncedLobbyPoll.resultVisibility}
-            canClosePoll={canCloseLobbyPoll}
+            canClosePoll={false}
             isLobbyDirectView
             initialOpenOfficialDocs={Boolean(lobbyResultsPoll.openOfficialDocs)}
-            onClosePollNow={
-              canCloseLobbyPoll ? () => handleClosePollNow(syncedLobbyPoll) : undefined
-            }
             isOfficial={syncedLobbyPoll.isOfficial}
             allChannels={lobbyChannelState?.allChannels || []}
             activeChannelIndex={lobbyChannelState?.activeChannelIndex || 1}
@@ -2994,9 +3244,7 @@ export default function App() {
           onInteract={handleInteract}
           hasVoted={hasVoted}
           isClosed={isCurrentPollClosed}
-          canClosePoll={canCloseCurrentPoll}
           winnerSummaryText={currentWinnerSummary.summaryText}
-          onClosePollNow={canCloseCurrentPoll ? () => handleClosePollNow(currentPoll) : undefined}
           onOpenCertificate={() => {
             sounds.playClick();
             setIsCertificateOpen(true);
@@ -3010,7 +3258,7 @@ export default function App() {
           onToggleMute={handleToggleMute}
           nickname={nickname}
           pollTitle={currentPoll.title}
-          pollTheme={currentPoll.theme}
+          pollTheme={effectivePollTheme}
           totalVoters={totalVotes}
           maxVoters={maxCapacity}
           isOfficial={currentPoll.isOfficial}
@@ -3023,8 +3271,10 @@ export default function App() {
           onlineCount={onlineCount}
           isRealtimeConnected={isRealtimeConnected}
           onSendEmote={handleSendEmote}
-          canEditCandidates={canEditCurrentPollCandidates}
-          onOpenEditCandidates={() => setIsEditCandidatesOpen(true)}
+          showOperatorManage={showOperatorManageButton}
+          isMasterAdmin={isMasterAdmin}
+          onToggleMasterAdmin={handleToggleMasterAdmin}
+          onOpenOperatorManage={() => handleRequestPollManage(currentPoll)}
           onOpenAvatarChange={() => setIsChangingAvatar(true)}
           onCopyInviteLink={() => handleCopyPollInviteLink(currentPoll)}
           onOpenLobby={() => {
@@ -3034,34 +3284,286 @@ export default function App() {
         />
       )}
 
-      {/* 2-A. Lossless Poster & Candidate Editor Modal inside 3D Room (Preserves 100% of existing votes) */}
-      {isActiveInRoom && isEditCandidatesOpen && (
-        <EditCandidatesModal
-          poll={{
-            ...currentPoll,
-            candidates,
+      {/* 2-A0. Super-Admin Master Operator Password Verification Modal (Works in both Lobby & In-Room; zero PIN hints leaked) */}
+      {isMasterPinModalOpen && (
+        <div
+          onClick={() => {
+            setIsMasterPinModalOpen(false);
+            setMasterPinInput('');
+            setMasterPinError(null);
           }}
-          authUserId={authUserId}
-          onSaved={(updatedCandidates) => {
-            const nextPoll: PollStation = {
-              ...currentPoll,
-              candidates: updatedCandidates,
-            };
-            currentPollRef.current = nextPoll;
-            setCandidates(updatedCandidates);
-            setCurrentPoll(nextPoll);
-            setAllPolls((prev) =>
-              prev.map((p) =>
-                p.id === nextPoll.id ? { ...p, candidates: updatedCandidates } : p
-              )
-            );
-            envResultRef.current?.updateElectionPosterWall(nextPoll.title, updatedCandidates);
-            setIsEditCandidatesOpen(false);
-            showToast('🖼️ 포스터 및 후보 정보가 즉시 반영되었습니다! (기존 득표수 100% 유지)');
-          }}
-          onClose={() => setIsEditCandidatesOpen(false)}
-        />
+          className="fixed inset-0 z-[78] flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-sm animate-in fade-in duration-150"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative w-full max-w-sm bg-slate-900 border border-amber-500/40 rounded-2xl p-5 shadow-2xl text-slate-100"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                sounds.playClick();
+                setIsMasterPinModalOpen(false);
+                setMasterPinInput('');
+                setMasterPinError(null);
+              }}
+              className="absolute top-3.5 right-3.5 p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white transition cursor-pointer"
+              aria-label="닫기"
+            >
+              <X className="w-4 h-4" />
+            </button>
+
+            <div className="flex items-center gap-2.5 mb-3">
+              <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-400/50 text-amber-300 flex items-center justify-center shrink-0">
+                <Crown className="w-4 h-4" />
+              </div>
+              <div className="min-w-0 pr-6">
+                <h3 className="text-sm font-extrabold text-white">
+                  마스터 운영자 모드 인증
+                </h3>
+                <p className="text-[11px] text-slate-400 truncate">
+                  보트버스 선거관리위원회 최고 관리자 전용
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={handleMasterPinSubmit} className="space-y-3">
+              <p className="text-xs text-slate-300 leading-relaxed">
+                마스터 운영자 비밀번호를 입력하면 공식 투표소 3곳의 사진·후보·주제 수정 및 전체 투표소 통합 관리 권한이 활성화됩니다.
+              </p>
+
+              <div>
+                <input
+                  type="password"
+                  autoFocus
+                  required
+                  value={masterPinInput}
+                  onChange={(e) => {
+                    setMasterPinInput(e.target.value);
+                    if (masterPinError) setMasterPinError(null);
+                  }}
+                  placeholder="마스터 운영자 비밀번호 입력"
+                  className="w-full px-3 py-2.5 bg-slate-950 border border-slate-600 rounded-xl text-center font-mono text-sm font-bold text-white tracking-widest focus:outline-none focus:border-amber-400"
+                />
+                {masterPinError && (
+                  <p className="text-[11px] text-rose-400 font-semibold mt-1.5">
+                    {masterPinError}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    sounds.playClick();
+                    setIsMasterPinModalOpen(false);
+                    setMasterPinInput('');
+                    setMasterPinError(null);
+                  }}
+                  className="flex-1 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold text-xs rounded-xl transition cursor-pointer"
+                >
+                  취소
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs rounded-xl transition cursor-pointer"
+                >
+                  운영자 ON
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
+
+      {/* 2-A1. Mandatory 4-Digit Operator Admin Password Verification Modal for User-Created Polls (Works in Lobby & In-Room; zero PIN hints leaked) */}
+      {pinPromptPoll && (
+        <div
+          onClick={() => {
+            setPinPromptPoll(null);
+            setOperatorPinInput('');
+            setOperatorPinError(null);
+          }}
+          className="fixed inset-0 z-[76] flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-sm animate-in fade-in duration-150"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative w-full max-w-sm bg-slate-900 border border-slate-700 rounded-2xl p-5 shadow-2xl text-slate-100"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                sounds.playClick();
+                setPinPromptPoll(null);
+                setOperatorPinInput('');
+                setOperatorPinError(null);
+              }}
+              className="absolute top-3.5 right-3.5 p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white transition cursor-pointer"
+              aria-label="닫기"
+            >
+              <X className="w-4 h-4" />
+            </button>
+
+            <div className="flex items-center gap-2.5 mb-3">
+              <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-400/45 text-amber-300 flex items-center justify-center shrink-0">
+                <Lock className="w-4 h-4" />
+              </div>
+              <div className="min-w-0 pr-6">
+                <h3 className="text-sm font-extrabold text-white">
+                  운영자 관리 비밀번호 확인
+                </h3>
+                <p className="text-[11px] text-slate-400 truncate">
+                  {pinPromptPoll.title}
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={handleOperatorPinSubmit} className="space-y-3">
+              <p className="text-xs text-slate-300 leading-relaxed">
+                투표소 개설 시 설정한 <strong>4자리 관리 비밀번호</strong>를 입력하면 사진·후보 수정 및 마감·삭제 메뉴가 열립니다.
+              </p>
+
+              <div>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={4}
+                  autoFocus
+                  required
+                  value={operatorPinInput}
+                  onChange={(e) => {
+                    setOperatorPinInput(e.target.value.replace(/\D/g, ''));
+                    if (operatorPinError) setOperatorPinError(null);
+                  }}
+                  placeholder="4자리 비밀번호 입력"
+                  className="w-full px-3 py-2.5 bg-slate-950 border border-slate-600 rounded-xl text-center font-mono text-base font-bold text-white tracking-widest focus:outline-none focus:border-amber-400"
+                />
+                {operatorPinError && (
+                  <p className="text-[11px] text-rose-400 font-semibold mt-1.5">
+                    {operatorPinError}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    sounds.playClick();
+                    setPinPromptPoll(null);
+                    setOperatorPinInput('');
+                    setOperatorPinError(null);
+                  }}
+                  className="flex-1 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold text-xs rounded-xl transition cursor-pointer"
+                >
+                  취소
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs rounded-xl transition cursor-pointer"
+                >
+                  비밀번호 확인
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 2-A2. Unified Poll, Photo & Candidate Management Modal (Works for Official Polls in Master Mode & User-Created Polls in Lobby/In-Room) */}
+      {editingTargetPoll && (() => {
+        const activeEditPoll =
+          editingTargetPoll.id === currentPoll.id
+            ? { ...currentPoll, candidates }
+            : allPolls.find((p) => p.id === editingTargetPoll.id) || editingTargetPoll;
+        const isEditTargetClosed =
+          !isPollPermanent(activeEditPoll) &&
+          Boolean(activeEditPoll.expiresAt && activeEditPoll.expiresAt <= nowTs);
+
+        return (
+          <EditCandidatesModal
+            poll={activeEditPoll}
+            verifiedPin={verifiedOperatorPin}
+            isMasterAdmin={isMasterAdmin}
+            isPollClosed={isEditTargetClosed}
+            onClosePollNow={() => handleClosePollNow(activeEditPoll, verifiedOperatorPin)}
+            onDeletePoll={() => handleDeleteTargetPoll(activeEditPoll)}
+            onVotesReset={(zeroedCandidates) => {
+              setAllPolls((prev) =>
+                prev.map((p) =>
+                  p.id === activeEditPoll.id ? { ...p, candidates: zeroedCandidates } : p
+                )
+              );
+              setEditingTargetPoll((prev) =>
+                prev && prev.id === activeEditPoll.id
+                  ? { ...prev, candidates: zeroedCandidates }
+                  : prev
+              );
+              if (activeEditPoll.id === currentPollRef.current.id) {
+                const resetCurrent: PollStation = {
+                  ...currentPollRef.current,
+                  candidates: zeroedCandidates,
+                };
+                currentPollRef.current = resetCurrent;
+                setCurrentPoll(resetCurrent);
+                setCandidates(zeroedCandidates);
+                if (resetCurrent.isOfficial) {
+                  setOfficialChannelState(
+                    buildOfficialChannelState(zeroedCandidates, onlineCountRef.current)
+                  );
+                }
+                setHasVoted(false);
+                setHasBallot(false);
+                setHasStamped(false);
+                setUserVoteId(null);
+                setVoteTimestamp('');
+                setCurrentStep(1);
+                envResultRef.current?.updateElectionPosterWall(
+                  resetCurrent.title,
+                  zeroedCandidates
+                );
+              }
+              showToast('🔄 투표 기록과 모든 후보의 득표수가 0표로 초기화되었습니다.');
+            }}
+            onSaved={(saved: SavedPollEditResult) => {
+              const normalizedSavedTheme = normalizePollTheme(saved.theme, activeEditPoll.id);
+              const updatedPoll: PollStation = {
+                ...activeEditPoll,
+                title: saved.title,
+                description: saved.description,
+                theme: normalizedSavedTheme,
+                candidates: saved.candidates,
+              };
+
+              setAllPolls((prev) =>
+                prev.map((p) => (p.id === updatedPoll.id ? updatedPoll : p))
+              );
+
+              if (updatedPoll.id === currentPollRef.current.id) {
+                currentPollRef.current = updatedPoll;
+                setCandidates(saved.candidates);
+                setCurrentPoll(updatedPoll);
+                if (updatedPoll.isOfficial) {
+                  setOfficialChannelState(
+                    buildOfficialChannelState(saved.candidates, onlineCountRef.current)
+                  );
+                }
+                envResultRef.current?.updateBannerTitle(updatedPoll.title);
+                envResultRef.current?.updateElectionPosterWall(
+                  updatedPoll.title,
+                  saved.candidates
+                );
+              }
+
+              setEditingTargetPoll(null);
+              showToast(
+                '🖼️ 투표소 및 후보 사진·정보가 즉시 반영되었습니다! (기존 득표수 100% 유지)'
+              );
+            }}
+            onClose={() => setEditingTargetPoll(null)}
+          />
+        );
+      })()}
 
       {/* 2-B. Projected 3D-to-2D Avatar Return Chip (only visible when panned away; clipped if behind camera z > 1) */}
       <button
@@ -3171,7 +3673,7 @@ export default function App() {
         <BallotPaperModal
           candidates={candidates}
           pollTitle={currentPoll.title}
-          pollTheme={currentPoll.theme}
+          pollTheme={effectivePollTheme}
           onComplete={handleBallotStamped}
           onClose={() => setIsBallotPaperOpen(false)}
         />
@@ -3182,7 +3684,7 @@ export default function App() {
         <ResultsModal
           candidates={candidates}
           pollTitle={currentPoll.title}
-          pollTheme={currentPoll.theme}
+          pollTheme={effectivePollTheme}
           pollId={currentPoll.id}
           nickname={nickname}
           maxVoters={maxCapacity}
@@ -3191,8 +3693,16 @@ export default function App() {
           expiresAt={currentPoll.expiresAt}
           isPermanent={isPollPermanent(currentPoll)}
           resultVisibility={currentPoll.resultVisibility}
-          canClosePoll={canCloseCurrentPoll}
-          onClosePollNow={canCloseCurrentPoll ? () => handleClosePollNow(currentPoll) : undefined}
+          canClosePoll={
+            !isProtectedOfficialPoll(currentPoll) &&
+            (isMasterAdmin || Boolean(verifiedOperatorPin))
+          }
+          onClosePollNow={
+            !isProtectedOfficialPoll(currentPoll) &&
+            (isMasterAdmin || Boolean(verifiedOperatorPin))
+              ? () => handleClosePollNow(currentPoll, verifiedOperatorPin)
+              : undefined
+          }
           isOfficial={currentPoll.isOfficial}
           allChannels={officialChannelState.allChannels}
           activeChannelIndex={officialChannelState.activeChannelIndex}

@@ -1,13 +1,14 @@
 import React, { useMemo, useState } from 'react';
-import { Candidate, PollStation, normalizePollTheme } from '../types';
+import { Candidate, PollStation, PollTheme, normalizePollTheme } from '../types';
 import { sounds } from '../sound';
 import {
   checkPoliticalContent,
-  FEATURED_CINEMA_POLL_ID,
+  isPollPermanent,
 } from '../data/presetPolls';
 import { FEATURED_TOLERANCE_CINEMA_TEMPLATE } from '../utils/pollTemplates';
 import {
-  isPollOwnerOrAdmin,
+  isProtectedOfficialPoll,
+  resetPollVotesToZero,
   updatePollCandidates,
 } from '../lib/voteverseBackend';
 import { CandidatePosterInput } from './CreatePollModal';
@@ -18,20 +19,43 @@ import {
 } from '../utils/candidateImage';
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  Building2,
+  Camera,
   Check,
+  Crown,
   Film,
-  Lock,
   Plus,
+  RotateCcw,
   ShieldCheck,
+  Snowflake,
+  TimerOff,
   Trash2,
   X,
 } from 'lucide-react';
 
+export interface SavedPollEditResult {
+  candidates: Candidate[];
+  title: string;
+  description: string;
+  theme: PollTheme;
+}
+
 export interface EditCandidatesModalProps {
   poll: PollStation;
-  authUserId?: string | null;
-  onSaved: (updatedCandidates: Candidate[]) => void;
+  verifiedPin?: string;
+  isMasterAdmin?: boolean;
+  isPollClosed?: boolean;
+  onClosePollNow?: () => Promise<void> | void;
+  onDeletePoll?: () => Promise<void> | void;
+  onVotesReset?: (zeroedCandidates: Candidate[]) => void;
+  onSaved: (result: SavedPollEditResult) => void;
   onClose: () => void;
+}
+
+interface EditableCandidate extends Candidate {
+  photoDeleted?: boolean;
 }
 
 const BADGE_PALETTE = [
@@ -58,16 +82,27 @@ const ACCENT_PALETTE = [
 
 export const EditCandidatesModal: React.FC<EditCandidatesModalProps> = ({
   poll,
-  authUserId,
+  verifiedPin,
+  isMasterAdmin = false,
+  isPollClosed = false,
+  onClosePollNow,
+  onDeletePoll,
+  onVotesReset,
   onSaved,
   onClose,
 }) => {
-  const pollTheme = normalizePollTheme(poll.theme);
-  const isCinema = pollTheme === 'cinema';
-  const isAlreadyAuthorized = isPollOwnerOrAdmin(poll, authUserId);
+  const isOfficialPoll = isProtectedOfficialPoll(poll);
+  const isPermanent = isPollPermanent(poll);
 
-  const [adminPin, setAdminPin] = useState<string>('');
-  const [draftCandidates, setDraftCandidates] = useState<Candidate[]>(() =>
+  const [draftTitle, setDraftTitle] = useState<string>(() => poll.title || '');
+  const [draftDescription, setDraftDescription] = useState<string>(() => poll.description || '');
+  const [draftTheme, setDraftTheme] = useState<PollTheme>(() =>
+    normalizePollTheme(poll.theme, poll.id)
+  );
+
+  const isCinema = draftTheme === 'cinema';
+
+  const [draftCandidates, setDraftCandidates] = useState<EditableCandidate[]>(() =>
     poll.candidates.map((c, idx) => ({
       ...c,
       symbolNumber: c.symbolNumber || idx + 1,
@@ -77,18 +112,33 @@ export const EditCandidatesModal: React.FC<EditCandidatesModalProps> = ({
       badgeColor: c.badgeColor || BADGE_PALETTE[idx % BADGE_PALETTE.length],
       accentBg: c.accentBg || ACCENT_PALETTE[idx % ACCENT_PALETTE.length],
       votes: Number(c.votes) || 0,
+      photoDeleted: false,
     }))
   );
+
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [confirmAction, setConfirmAction] = useState<'none' | 'close' | 'delete'>('none');
+  const [isProcessingAction, setIsProcessingAction] = useState<boolean>(false);
+
+  // Separate 2-step 0-vote reset confirmation state
+  const [isResetVotesPanelOpen, setIsResetVotesPanelOpen] = useState<boolean>(false);
+  const [resetVotesChecked, setResetVotesChecked] = useState<boolean>(false);
+  const [isResettingVotes, setIsResettingVotes] = useState<boolean>(false);
+
+  const totalCurrentVotes = useMemo(
+    () => draftCandidates.reduce((acc, c) => acc + (Number(c.votes) || 0), 0),
+    [draftCandidates]
+  );
 
   const politicalCheck = useMemo(() => {
-    const texts: string[] = [];
+    const texts: string[] = [draftTitle, draftDescription];
     for (const c of draftCandidates) {
       texts.push(c.title, c.party, c.subtitle || '');
     }
     return checkPoliticalContent(texts);
-  }, [draftCandidates]);
+  }, [draftTitle, draftDescription, draftCandidates]);
 
   const handleApplyCinema4Preset = () => {
     sounds.playClick();
@@ -114,6 +164,7 @@ export const EditCandidatesModal: React.FC<EditCandidatesModalProps> = ({
           accentBg: choice.accentBg || ACCENT_PALETTE[idx % ACCENT_PALETTE.length],
           votes: existing ? Number(existing.votes) || 0 : 0,
           imageUrl: existing?.imageUrl || presetPosters[idx] || undefined,
+          photoDeleted: false,
         };
       })
     );
@@ -136,8 +187,26 @@ export const EditCandidatesModal: React.FC<EditCandidatesModalProps> = ({
         badgeColor: BADGE_PALETTE[nextIdx % BADGE_PALETTE.length],
         accentBg: ACCENT_PALETTE[nextIdx % ACCENT_PALETTE.length],
         votes: 0,
+        photoDeleted: false,
       },
     ]);
+  };
+
+  const handleMoveCandidate = (index: number, direction: -1 | 1) => {
+    const targetIdx = index + direction;
+    if (targetIdx < 0 || targetIdx >= draftCandidates.length) return;
+    sounds.playClick();
+    setErrorMsg(null);
+    setDraftCandidates((prev) => {
+      const next = [...prev];
+      const temp = next[index];
+      next[index] = next[targetIdx];
+      next[targetIdx] = temp;
+      return next.map((item, idx) => ({
+        ...item,
+        symbolNumber: idx + 1,
+      }));
+    });
   };
 
   const handleRemoveCandidate = (index: number) => {
@@ -156,6 +225,7 @@ export const EditCandidatesModal: React.FC<EditCandidatesModalProps> = ({
 
   const handlePosterChange = (index: number, dataUrl: string | undefined) => {
     setErrorMsg(null);
+    setStatusNotice(null);
     setDraftCandidates((prev) =>
       prev.map((item, idx) =>
         idx === index
@@ -163,19 +233,82 @@ export const EditCandidatesModal: React.FC<EditCandidatesModalProps> = ({
               ...item,
               imageUrl: dataUrl,
               imageCrop: undefined,
+              photoDeleted: !dataUrl,
             }
           : item
       )
     );
   };
 
+  const handleExecuteResetVotesToZero = async () => {
+    if (!resetVotesChecked || isResettingVotes || isSaving || isProcessingAction) return;
+    sounds.playClick();
+    setIsResettingVotes(true);
+    setErrorMsg(null);
+    setStatusNotice(null);
+
+    try {
+      const res = await resetPollVotesToZero(
+        poll.id,
+        {
+          ...poll,
+          title: draftTitle.trim() || poll.title,
+          description: draftDescription.trim(),
+          theme: draftTheme,
+          candidates: draftCandidates,
+        },
+        {
+          adminPin: verifiedPin?.trim() || undefined,
+          isMasterAdmin,
+        }
+      );
+
+      if (!res.success) {
+        sounds.playWarning();
+        setErrorMsg(res.error || '투표 기록 및 득표수 초기화에 실패했습니다.');
+        return;
+      }
+
+      setDraftCandidates((prev) =>
+        prev.map((c, idx) => ({
+          ...c,
+          symbolNumber: idx + 1,
+          votes: 0,
+        }))
+      );
+      setIsResetVotesPanelOpen(false);
+      setResetVotesChecked(false);
+      setStatusNotice('모든 투표 기록과 후보 득표수가 0표로 초기화되어 DB에 즉시 반영되었습니다.');
+      sounds.playChime();
+      onVotesReset?.(res.candidates);
+    } finally {
+      setIsResettingVotes(false);
+    }
+  };
+
+  const handleConfirmOperatorAction = async () => {
+    if (isProcessingAction) return;
+    setIsProcessingAction(true);
+    try {
+      if (confirmAction === 'close' && onClosePollNow) {
+        await onClosePollNow();
+        setConfirmAction('none');
+      } else if (confirmAction === 'delete' && onDeletePoll) {
+        await onDeletePoll();
+      }
+    } finally {
+      setIsProcessingAction(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSaving) return;
+    if (isSaving || isProcessingAction || isResettingVotes) return;
 
-    if (!isAlreadyAuthorized && poll.adminPin && adminPin.trim().length < 4) {
+    const cleanPollTitle = draftTitle.trim();
+    if (!cleanPollTitle) {
       sounds.playWarning();
-      setErrorMsg('개설자 관리 비밀번호 4자리를 입력해 주세요.');
+      setErrorMsg('투표소 제목을 입력해 주세요.');
       return;
     }
 
@@ -200,22 +333,41 @@ export const EditCandidatesModal: React.FC<EditCandidatesModalProps> = ({
 
     setIsSaving(true);
     setErrorMsg(null);
+    setStatusNotice(null);
+
+    const deletedPhotoIds = draftCandidates
+      .filter((c) => c.photoDeleted && !c.imageUrl)
+      .map((c) => c.id);
+
+    const cleanPollDesc = draftDescription.trim();
 
     const res = await updatePollCandidates(poll.id, draftCandidates, {
-      adminPin: adminPin.trim() || undefined,
+      adminPin: verifiedPin?.trim() || undefined,
       basePoll: poll,
+      isMasterAdmin,
+      deletedPhotoIds,
+      pollMeta: {
+        title: cleanPollTitle,
+        description: cleanPollDesc,
+        theme: draftTheme,
+      },
     });
 
     setIsSaving(false);
 
     if (!res.success) {
       sounds.playWarning();
-      setErrorMsg(res.error || '포스터·후보 정보 저장에 실패했습니다.');
+      setErrorMsg(res.error || '투표소 및 후보 사진 저장에 실패했습니다.');
       return;
     }
 
     sounds.playChime();
-    onSaved(res.candidates);
+    onSaved({
+      candidates: res.candidates,
+      title: res.pollMeta?.title ?? cleanPollTitle,
+      description: res.pollMeta?.description ?? cleanPollDesc,
+      theme: res.pollMeta?.theme ?? draftTheme,
+    });
   };
 
   return (
@@ -226,7 +378,9 @@ export const EditCandidatesModal: React.FC<EditCandidatesModalProps> = ({
       <div
         onClick={(e) => e.stopPropagation()}
         className={`relative w-full max-w-2xl max-h-[90dvh] flex flex-col rounded-2xl border shadow-2xl overflow-hidden text-slate-100 ${
-          isCinema
+          isOfficialPoll
+            ? 'bg-slate-900 border-amber-400/55'
+            : isCinema
             ? 'bg-slate-900 border-amber-400/45'
             : 'bg-slate-900 border-slate-700/90'
         }`}
@@ -236,16 +390,24 @@ export const EditCandidatesModal: React.FC<EditCandidatesModalProps> = ({
           <div className="flex items-center gap-2.5 min-w-0">
             <div
               className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
-                isCinema
+                isOfficialPoll || isCinema
                   ? 'bg-amber-500/15 border-amber-400/45 text-amber-300'
                   : 'bg-sky-500/15 border-sky-400/45 text-sky-300'
               }`}
             >
-              <Film className="w-4 h-4" />
+              {isOfficialPoll ? (
+                <Crown className="w-4 h-4" />
+              ) : isCinema ? (
+                <Film className="w-4 h-4" />
+              ) : (
+                <Camera className="w-4 h-4" />
+              )}
             </div>
             <div className="min-w-0">
               <h3 className="text-sm sm:text-base font-extrabold text-white truncate">
-                🖼️ {isCinema ? '시네마 포스터 · 상영 후보작 수정' : '포스터 · 후보 정보 수정'}
+                {isOfficialPoll
+                  ? '공식 투표소 통합 수정 · 후보 사진 관리 (마스터 운영자)'
+                  : '투표소 · 후보 사진 및 정보 통합 관리'}
               </h3>
               <p className="text-[11px] text-slate-400 truncate">{poll.title}</p>
             </div>
@@ -266,58 +428,151 @@ export const EditCandidatesModal: React.FC<EditCandidatesModalProps> = ({
 
         {/* Form Body */}
         <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0">
-          <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 py-3.5 space-y-3">
+          <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 py-3.5 space-y-3.5">
             {/* Zero Vote-Loss Guarantee Banner */}
             <div className="flex items-start gap-2 px-3 py-2.5 rounded-xl bg-emerald-950/60 border border-emerald-500/35 text-xs text-emerald-200">
               <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
               <div className="space-y-0.5 leading-relaxed">
                 <p className="font-bold text-emerald-200">
-                  기존 득표수와 투표 기록은 초기화되지 않고 100% 그대로 유지됩니다.
+                  {isOfficialPoll ? '마스터 운영자 인증 완료' : '운영자 인증 완료'} · 저장 시 기존 득표수({totalCurrentVotes}표)와 투표 기록은 100% 그대로 보존됩니다.
                 </p>
                 <p className="text-[11px] text-emerald-300/85">
                   {isCinema
-                    ? '첨부한 포스터(.webp, .jpg, .png)는 잘림(크롭) 없이 원본 비율 그대로 3D LED 포스터 월과 투표용지에 즉시 반영됩니다.'
-                    : '변경된 이미지와 후보 설명은 3D 벽보와 투표용지에 즉시 반영됩니다.'}
+                    ? '첨부한 세로 2:3 포스터(.webp, .jpg, .png)는 잘림(크롭) 없이 원본 비율 그대로 DB와 3D LED 포스터 월·투표용지에 반영됩니다.'
+                    : '교체·첨부한 사진(.webp, .jpg, .png)은 비율 왜곡 없이 선명하게 압축되어 DB, 3D 벽보, 포토 투표용지에 즉시 영구 저장됩니다.'}
                 </p>
               </div>
             </div>
 
-            {/* Admin PIN verification when opening from another browser/device */}
-            {!isAlreadyAuthorized && poll.adminPin && (
-              <div className="p-3 rounded-xl bg-slate-950/80 border border-amber-400/40 space-y-1.5">
-                <label className="flex items-center gap-1.5 text-xs font-bold text-amber-200">
-                  <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                  <span>개설자 관리 비밀번호 (4자리 숫자)</span>
-                </label>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <input
-                    type="password"
-                    inputMode="numeric"
-                    maxLength={4}
-                    value={adminPin}
-                    onChange={(e) => {
-                      setAdminPin(e.target.value.replace(/\D/g, ''));
-                      if (errorMsg) setErrorMsg(null);
-                    }}
-                    placeholder="4자리 비밀번호 입력"
-                    className="w-44 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono text-sm tracking-widest focus:outline-none focus:border-amber-400"
-                  />
-                  <span className="text-[11px] text-slate-400">
-                    {poll.id === FEATURED_CINEMA_POLL_ID
-                      ? '기본 시네마 투표소 관리 번호: 1234'
-                      : '투표소 개설 시 설정한 4자리 관리 비밀번호'}
-                  </span>
-                </div>
+            {statusNotice && (
+              <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-sky-950/80 border border-sky-400/50 text-sky-200 text-xs font-bold">
+                <Check className="w-4 h-4 text-sky-300 shrink-0" />
+                <span>{statusNotice}</span>
               </div>
             )}
 
-            {/* Top Action Row: Cinema 4-Movie One-Click Fill + Add Candidate */}
+            {/* Poll Metadata Editor: Title, Description, Spatial/Visual Theme */}
+            <div className="p-3 rounded-xl bg-slate-800/55 border border-slate-700/80 space-y-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                    투표소 제목 *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={draftTitle}
+                    onChange={(e) => setDraftTitle(e.target.value)}
+                    placeholder="투표소 제목을 입력해 주세요"
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs font-bold focus:outline-none focus:border-sky-400"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                    안건 한줄 설명
+                  </label>
+                  <input
+                    type="text"
+                    value={draftDescription}
+                    onChange={(e) => setDraftDescription(e.target.value)}
+                    placeholder="투표소 안내 설명을 입력해 주세요"
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 text-xs focus:outline-none focus:border-sky-400"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-[11px] font-bold text-slate-300">
+                    투표소 공간 · 시각 테마
+                  </span>
+                  <span className="text-[10.5px] text-slate-400">
+                    {draftTheme === 'cinema'
+                      ? '시네마 영화관 · 2:3 세로 포스터 · 시사회 아바타 복장'
+                      : draftTheme === 'winter'
+                      ? '겨울 눈 내리는 원목 투표소 · 겨울 아바타 코트 복장'
+                      : draftTheme === 'photo'
+                      ? '원목 투표소 · 후보 사진 액자형 3D 벽보 & 포토 투표용지'
+                      : '일반 기본 원목 투표소 · 표준 선거 벽보 & 투표용지'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sounds.playClick();
+                      setDraftTheme('classic');
+                    }}
+                    className={`flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-[11px] font-bold transition cursor-pointer border whitespace-nowrap ${
+                      draftTheme === 'classic'
+                        ? 'bg-amber-500/20 border-amber-400 text-amber-100'
+                        : 'bg-slate-900/80 border-slate-700 text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    <Building2 className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    <span>🏛️ 기본 원목</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sounds.playClick();
+                      setDraftTheme('winter');
+                    }}
+                    className={`flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-[11px] font-bold transition cursor-pointer border whitespace-nowrap ${
+                      draftTheme === 'winter'
+                        ? 'bg-sky-500/20 border-sky-400 text-sky-100'
+                        : 'bg-slate-900/80 border-slate-700 text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    <Snowflake className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                    <span>⛄ 겨울분위기</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sounds.playClick();
+                      setDraftTheme('photo');
+                    }}
+                    className={`flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-[11px] font-bold transition cursor-pointer border whitespace-nowrap ${
+                      draftTheme === 'photo'
+                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-100'
+                        : 'bg-slate-900/80 border-slate-700 text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    <Camera className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                    <span>📸 포토 투표소</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sounds.playClick();
+                      setDraftTheme('cinema');
+                    }}
+                    className={`flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-[11px] font-bold transition cursor-pointer border whitespace-nowrap ${
+                      draftTheme === 'cinema'
+                        ? 'bg-rose-900/55 border-amber-400 text-amber-200'
+                        : 'bg-slate-900/80 border-slate-700 text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    <Film className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    <span>🎬 시네마 영화관</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Candidate Header Row: Cinema 4-Movie One-Click Fill + Add Candidate */}
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-xs font-bold text-slate-200">
                   {isCinema
-                    ? `상영 후보작 목록 (${draftCandidates.length}편)`
-                    : `후보 목록 (${draftCandidates.length}개)`}
+                    ? `상영 후보작 · 포스터 목록 (${draftCandidates.length}편)`
+                    : `후보 · 사진 목록 (${draftCandidates.length}개)`}
                 </span>
                 {isCinema && (
                   <button
@@ -364,7 +619,7 @@ export const EditCandidatesModal: React.FC<EditCandidatesModalProps> = ({
                             'contain',
                             '#141722'
                           )
-                        : await compressImageFileToDataUrl(file, 240, 0.72);
+                        : await compressImageFileToDataUrl(file, 360, 0.82);
                       sounds.playClick();
                       handlePosterChange(idx, compressed);
                     } catch (err: any) {
@@ -393,17 +648,49 @@ export const EditCandidatesModal: React.FC<EditCandidatesModalProps> = ({
                       </span>
                     </div>
 
-                    {draftCandidates.length > 2 && (
+                    <div className="flex items-center gap-1">
                       <button
                         type="button"
-                        onClick={() => handleRemoveCandidate(idx)}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-950 border border-slate-700 hover:border-rose-500/50 text-slate-400 hover:text-rose-300 text-[10.5px] font-semibold transition cursor-pointer whitespace-nowrap"
-                        title="이 후보 삭제"
+                        disabled={idx === 0}
+                        onClick={() => handleMoveCandidate(idx, -1)}
+                        className={`p-1 rounded border text-[10.5px] transition ${
+                          idx === 0
+                            ? 'bg-slate-900/50 border-slate-800 text-slate-600 cursor-not-allowed'
+                            : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300 hover:text-white cursor-pointer'
+                        }`}
+                        title="기호 순서 위로 이동"
+                        aria-label="기호 순서 위로 이동"
                       >
-                        <Trash2 className="w-3 h-3 shrink-0" />
-                        <span>삭제</span>
+                        <ArrowUp className="w-3 h-3" />
                       </button>
-                    )}
+
+                      <button
+                        type="button"
+                        disabled={idx === draftCandidates.length - 1}
+                        onClick={() => handleMoveCandidate(idx, 1)}
+                        className={`p-1 rounded border text-[10.5px] transition ${
+                          idx === draftCandidates.length - 1
+                            ? 'bg-slate-900/50 border-slate-800 text-slate-600 cursor-not-allowed'
+                            : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300 hover:text-white cursor-pointer'
+                        }`}
+                        title="기호 순서 아래로 이동"
+                        aria-label="기호 순서 아래로 이동"
+                      >
+                        <ArrowDown className="w-3 h-3" />
+                      </button>
+
+                      {draftCandidates.length > 2 && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveCandidate(idx)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-950 border border-slate-700 hover:border-rose-500/50 text-slate-400 hover:text-rose-300 text-[10.5px] font-semibold transition cursor-pointer whitespace-nowrap"
+                          title="이 후보 삭제"
+                        >
+                          <Trash2 className="w-3 h-3 shrink-0" />
+                          <span>삭제</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
@@ -476,7 +763,8 @@ export const EditCandidatesModal: React.FC<EditCandidatesModalProps> = ({
 
                   <CandidatePosterInput
                     imageUrl={cand.imageUrl}
-                    pollTheme={pollTheme}
+                    imageCrop={cand.photoDeleted ? undefined : cand.imageCrop}
+                    pollTheme={draftTheme}
                     candidateIndex={idx}
                     onImageChange={(dataUrl) => handlePosterChange(idx, dataUrl)}
                     onError={(msg) => setErrorMsg(msg)}
@@ -484,6 +772,167 @@ export const EditCandidatesModal: React.FC<EditCandidatesModalProps> = ({
                 </div>
               ))}
             </div>
+
+            {/* Optional Separate Section: 2-Step Full Vote Record & Tally 0-Vote Reset */}
+            <div className="pt-3 border-t border-slate-800 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div>
+                  <h4 className="text-xs font-bold text-slate-200">
+                    투표 기록 · 득표수 초기화 (선택 실행)
+                  </h4>
+                  <p className="text-[11px] text-slate-400">
+                    새 주제로 투표를 다시 시작할 때만 누적 투표 기록과 득표수를 0표로 초기화합니다.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={isResettingVotes || isSaving || isProcessingAction}
+                  onClick={() => {
+                    sounds.playClick();
+                    setIsResetVotesPanelOpen((prev) => {
+                      const next = !prev;
+                      if (!next) setResetVotesChecked(false);
+                      return next;
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-amber-950/70 border border-amber-500/45 text-amber-200 text-[11px] font-bold transition cursor-pointer whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                  <span>🔄 투표 기록 및 득표수 0표로 초기화하기</span>
+                </button>
+              </div>
+
+              {isResetVotesPanelOpen && (
+                <div className="p-3 rounded-xl bg-amber-950/45 border border-amber-500/50 space-y-2.5 text-xs">
+                  <label className="flex items-start gap-2 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={resetVotesChecked}
+                      onChange={(e) => setResetVotesChecked(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 accent-amber-400 rounded cursor-pointer shrink-0"
+                    />
+                    <span className="text-amber-100 font-semibold leading-snug">
+                      현재 투표소의 누적 투표 기록(총 {totalCurrentVotes}표)을 DB에서 모두 삭제하고, 전체 후보의 득표수를 0표로 초기화하는 것을 확인했습니다.
+                    </span>
+                  </label>
+
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      disabled={isResettingVotes}
+                      onClick={() => {
+                        sounds.playClick();
+                        setIsResetVotesPanelOpen(false);
+                        setResetVotesChecked(false);
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold transition cursor-pointer whitespace-nowrap"
+                    >
+                      취소
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!resetVotesChecked || isResettingVotes}
+                      onClick={handleExecuteResetVotesToZero}
+                      className={`px-3.5 py-1.5 rounded-lg text-[11px] font-extrabold transition whitespace-nowrap ${
+                        !resetVotesChecked || isResettingVotes
+                          ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                          : 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
+                      }`}
+                    >
+                      {isResettingVotes ? '0표 초기화 중...' : '0표로 즉시 초기화 확정'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Operator Station Management Section (Early Close & Poll Deletion — Custom Polls Only) */}
+            {!isOfficialPoll && (onClosePollNow || onDeletePoll) && (
+              <div className="pt-3 border-t border-slate-800 space-y-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <h4 className="text-xs font-bold text-slate-200">
+                      투표소 운영 관리 (조기 마감 · 삭제)
+                    </h4>
+                    <p className="text-[11px] text-slate-400">
+                      투표를 즉시 마감해 최종 결과를 확정하거나, 투표소를 완전히 삭제할 수 있습니다.
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {onClosePollNow && !isPermanent && (
+                      <button
+                        type="button"
+                        disabled={isPollClosed || isProcessingAction}
+                        onClick={() => {
+                          sounds.playClick();
+                          setConfirmAction((prev) => (prev === 'close' ? 'none' : 'close'));
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold transition whitespace-nowrap ${
+                          isPollClosed
+                            ? 'bg-slate-800/80 border border-slate-700 text-slate-500 cursor-not-allowed'
+                            : 'bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/45 text-amber-200 cursor-pointer'
+                        }`}
+                      >
+                        <TimerOff className="w-3.5 h-3.5 shrink-0" />
+                        <span>{isPollClosed ? '이미 마감된 투표소' : '투표 조기 마감'}</span>
+                      </button>
+                    )}
+
+                    {onDeletePoll && (
+                      <button
+                        type="button"
+                        disabled={isProcessingAction}
+                        onClick={() => {
+                          sounds.playClick();
+                          setConfirmAction((prev) => (prev === 'delete' ? 'none' : 'delete'));
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/45 text-rose-200 text-[11px] font-bold transition cursor-pointer whitespace-nowrap"
+                      >
+                        <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>투표소 삭제</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {confirmAction !== 'none' && (
+                  <div className="p-3 rounded-xl bg-rose-950/75 border border-rose-500/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+                    <span className="text-rose-100 font-semibold leading-snug">
+                      {confirmAction === 'close'
+                        ? '지금 즉시 투표를 조기 마감하고 최종 개표 결과를 확정하시겠습니까?'
+                        : '이 투표소와 누적 투표 기록을 삭제하고 전체 로비로 나가시겠습니까?'}
+                    </span>
+                    <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
+                      <button
+                        type="button"
+                        disabled={isProcessingAction}
+                        onClick={() => {
+                          sounds.playClick();
+                          setConfirmAction('none');
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold transition cursor-pointer whitespace-nowrap"
+                      >
+                        취소
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isProcessingAction}
+                        onClick={handleConfirmOperatorAction}
+                        className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-extrabold transition cursor-pointer whitespace-nowrap"
+                      >
+                        {isProcessingAction
+                          ? '처리 중...'
+                          : confirmAction === 'close'
+                          ? '즉시 마감 확정'
+                          : '영구 삭제 확인'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {politicalCheck.hasForbidden && (
               <div className="flex items-center gap-2 p-2.5 rounded-xl bg-rose-950/80 border border-rose-500/60 text-rose-200 text-xs font-semibold">
@@ -512,15 +961,15 @@ export const EditCandidatesModal: React.FC<EditCandidatesModalProps> = ({
               }}
               className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-bold transition cursor-pointer whitespace-nowrap"
             >
-              취소
+              닫기
             </button>
             <button
               type="submit"
-              disabled={isSaving || politicalCheck.hasForbidden}
+              disabled={isSaving || isProcessingAction || isResettingVotes || politicalCheck.hasForbidden}
               className={`inline-flex items-center justify-center gap-1.5 px-5 py-2 rounded-xl text-xs font-extrabold transition whitespace-nowrap ${
-                isSaving || politicalCheck.hasForbidden
+                isSaving || isProcessingAction || isResettingVotes || politicalCheck.hasForbidden
                   ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
-                  : isCinema
+                  : isOfficialPoll || isCinema
                   ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-lg cursor-pointer active:scale-95'
                   : 'bg-sky-500 hover:bg-sky-400 text-white shadow-lg cursor-pointer active:scale-95'
               }`}
@@ -528,8 +977,8 @@ export const EditCandidatesModal: React.FC<EditCandidatesModalProps> = ({
               <Check className="w-4 h-4 shrink-0" />
               <span>
                 {isSaving
-                  ? '포스터 및 후보 반영 중...'
-                  : '포스터 · 후보 변경사항 저장 (득표수 유지)'}
+                  ? '변경사항 DB 반영 중...'
+                  : '투표소 · 후보 사진 변경사항 저장 (득표수 유지)'}
               </span>
             </button>
           </div>

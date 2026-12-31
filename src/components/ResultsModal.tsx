@@ -6,6 +6,8 @@ import {
   ResultVisibility,
   normalizeResultVisibility,
   hasCandidateImage,
+  isDeletedImageSentinel,
+  sanitizeCandidateImageUrl,
 } from '../types';
 import { sounds } from '../sound';
 import { CandidateThumbnail } from './CandidateThumbnail';
@@ -211,9 +213,6 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
               const next = prev.map((c) => {
                 if (c.id !== updatedRow.id) return c;
                 const safeVotes = !Number.isNaN(nextVotes) ? nextVotes : c.votes;
-                if (isOfficial) {
-                  return { ...c, votes: safeVotes };
-                }
                 const sym =
                   Number(updatedRow.symbol_number ?? updatedRow.sort_order) || c.symbolNumber;
                 const hasText =
@@ -222,11 +221,11 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
                   ? parseOptionPartyAndSubtitle(updatedRow.party, updatedRow.subtitle, sym)
                   : null;
                 const hasImg = 'image_url' in updatedRow;
-                const nextImg = hasImg
-                  ? typeof updatedRow.image_url === 'string' && updatedRow.image_url.trim()
-                    ? updatedRow.image_url.trim()
-                    : undefined
-                  : c.imageUrl;
+                const rawImg = hasImg && typeof updatedRow.image_url === 'string'
+                  ? updatedRow.image_url.trim()
+                  : undefined;
+                const imgDeleted = hasImg && isDeletedImageSentinel(rawImg);
+                const nextImg = hasImg ? sanitizeCandidateImageUrl(rawImg) : c.imageUrl;
                 return {
                   ...c,
                   votes: safeVotes,
@@ -248,7 +247,10 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
                     ? { accentBg: updatedRow.accent_bg }
                     : {}),
                   ...(hasImg
-                    ? { imageUrl: nextImg, ...(nextImg ? { imageCrop: undefined } : {}) }
+                    ? {
+                        imageUrl: nextImg,
+                        ...(imgDeleted || nextImg ? { imageCrop: undefined } : {}),
+                      }
                     : {}),
                 };
               });
