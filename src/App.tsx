@@ -61,6 +61,9 @@ import {
   subscribeLobbyPresenceCounts,
   getLobbyPollPresenceCount,
   checkHasVotedVoteverse,
+  checkMyVoteStatus,
+  getLocalVoteStatusSnapshot,
+  saveLocalVoteCertificateRecord,
   fetchPollTalliesFromDB,
   joinMultiplayerRoom,
   getMultiplayerSessionId,
@@ -88,7 +91,20 @@ import { CertificateModal } from './components/CertificateModal';
 import { VirtualJoystick } from './components/VirtualJoystick';
 import { CollapsibleHUD } from './components/CollapsibleHUD';
 import { ExitModal } from './components/ExitModal';
-import { Plus, Minus, RotateCw, Crosshair, Loader2, Lock, Crown, X } from 'lucide-react';
+import {
+  Plus,
+  Minus,
+  RotateCw,
+  Crosshair,
+  Loader2,
+  Lock,
+  Crown,
+  X,
+  ClipboardCheck,
+  RotateCcw,
+  FileCheck,
+  BarChart3,
+} from 'lucide-react';
 
 // Pre-allocated reusable vectors for zero-GC loop
 const _playerDir = new THREE.Vector3();
@@ -362,8 +378,11 @@ export default function App() {
   const [hasBallot, setHasBallot] = useState<boolean>(false);
   const [hasStamped, setHasStamped] = useState<boolean>(false);
   const [userVoteId, setUserVoteId] = useState<string | null>(null);
+  const [votedOptionId, setVotedOptionId] = useState<string | null>(null);
+  const votedOptionIdRef = useRef<string | null>(null);
   const [hasVoted, setHasVoted] = useState<boolean>(false);
   const [voteTimestamp, setVoteTimestamp] = useState<string>('');
+  const [hasSavedCert, setHasSavedCert] = useState<boolean>(false);
 
   // Candidates & Real-time votes for the current poll
   const [candidates, setCandidates] = useState<Candidate[]>(() =>
@@ -387,6 +406,11 @@ export default function App() {
   const [isResultsOpen, setIsResultsOpen] = useState<boolean>(false);
   const [isCertificateOpen, setIsCertificateOpen] = useState<boolean>(false);
   const [isExitModalOpen, setIsExitModalOpen] = useState<boolean>(false);
+  const [alreadyVotedModalZone, setAlreadyVotedModalZone] = useState<
+    'desk' | 'booth' | 'box' | null
+  >(null);
+  const [isRevotingFromModal, setIsRevotingFromModal] = useState<boolean>(false);
+  const isCheckingVoterRollRef = useRef<boolean>(false);
   const [isChangingAvatar, setIsChangingAvatar] = useState<boolean>(false);
   const [isMasterAdmin, setIsMasterAdmin] = useState<boolean>(() => isMasterAdminModeActive());
   const [isMasterPinModalOpen, setIsMasterPinModalOpen] = useState<boolean>(false);
@@ -513,6 +537,7 @@ export default function App() {
       !isResultsOpen &&
       !isCertificateOpen &&
       !isExitModalOpen &&
+      !alreadyVotedModalZone &&
       !lobbyResultsPoll;
     canControl3DRef.current = allowed;
     if (!allowed) {
@@ -529,6 +554,7 @@ export default function App() {
     isResultsOpen,
     isCertificateOpen,
     isExitModalOpen,
+    alreadyVotedModalZone,
     lobbyResultsPoll,
   ]);
 
@@ -901,12 +927,17 @@ export default function App() {
             currentPollRef.current = next;
             return next;
           });
+          hasVotedRef.current = false;
+          votedOptionIdRef.current = null;
           setHasVoted(false);
+          setVotedOptionId(null);
           setHasBallot(false);
           setHasStamped(false);
           setUserVoteId(null);
           setVoteTimestamp('');
+          setHasSavedCert(false);
           setCurrentStep(1);
+          setAlreadyVotedModalZone(null);
         }
       },
       (reopenedPollId, schedule) => {
@@ -952,22 +983,79 @@ export default function App() {
     };
   }, [mergeRealtimeCandidatePayload]);
 
-  // Synchronize user vote status for the current poll
+  // Apply authoritative MyVoteStatusResult to local voting pipeline states
+  const applyResolvedMyVoteStatus = useCallback(
+    (
+      targetPollId: string,
+      status: {
+        hasVoted: boolean;
+        optionId?: string;
+        timestamp?: string;
+        hasSavedCertificate?: boolean;
+      }
+    ) => {
+      if (currentPollRef.current.id !== targetPollId) return;
+      if (status.hasVoted) {
+        hasVotedRef.current = true;
+        votedOptionIdRef.current = status.optionId || null;
+        setHasVoted(true);
+        setVotedOptionId(status.optionId || null);
+        // Strictly clear active ballot / stamp / selectedCandidate so returning voters cannot re-stamp or re-cast without revoting
+        setHasBallot(false);
+        setHasStamped(false);
+        setUserVoteId(null);
+        setCurrentStep(4);
+        setHasSavedCert(Boolean(status.hasSavedCertificate || status.timestamp || true));
+        setVoteTimestamp((prev) => status.timestamp || prev);
+        setIsSignatureOpen(false);
+        setIsBallotPaperOpen(false);
+      } else {
+        hasVotedRef.current = false;
+        votedOptionIdRef.current = null;
+        setHasVoted(false);
+        setVotedOptionId(null);
+        setHasBallot(false);
+        setHasStamped(false);
+        setUserVoteId(null);
+        setVoteTimestamp('');
+        setHasSavedCert(false);
+        setCurrentStep(1);
+        setAlreadyVotedModalZone(null);
+      }
+    },
+    []
+  );
+
+  // Immediately check & synchronize current user's vote completion status upon poll entry / switch / refresh
+  const syncMyVoteStatusForPoll = useCallback(
+    async (targetPollId: string) => {
+      if (!targetPollId) return;
+      const localSnap = getLocalVoteStatusSnapshot(targetPollId);
+      if (localSnap.hasVoted && currentPollRef.current.id === targetPollId) {
+        applyResolvedMyVoteStatus(targetPollId, localSnap);
+      }
+      const authoritative = await checkMyVoteStatus(targetPollId);
+      applyResolvedMyVoteStatus(targetPollId, authoritative);
+      return authoritative;
+    },
+    [applyResolvedMyVoteStatus]
+  );
+
   useEffect(() => {
     let isMounted = true;
-    checkHasVotedVoteverse(currentPoll.id).then((already) => {
+    const pollId = currentPoll.id;
+    const localSnap = getLocalVoteStatusSnapshot(pollId);
+    if (localSnap.hasVoted) {
+      applyResolvedMyVoteStatus(pollId, localSnap);
+    }
+    checkMyVoteStatus(pollId).then((status) => {
       if (!isMounted) return;
-      if (already) {
-        setHasVoted(true);
-        setCurrentStep(4);
-      } else {
-        setHasVoted(false);
-      }
+      applyResolvedMyVoteStatus(pollId, status);
     });
     return () => {
       isMounted = false;
     };
-  }, [currentPoll.id]);
+  }, [currentPoll.id, applyResolvedMyVoteStatus]);
 
   // Fetch authoritative candidate tallies from Supabase DB
   const syncTalliesFromDB = useCallback(async (poll: PollStation, base: Candidate[]) => {
@@ -999,12 +1087,17 @@ export default function App() {
         }
         clearLocalVoteCache(poll.id);
         if (hadLocalVote || hasVotedRef.current) {
+          hasVotedRef.current = false;
+          votedOptionIdRef.current = null;
           setHasVoted(false);
+          setVotedOptionId(null);
           setHasBallot(false);
           setHasStamped(false);
           setUserVoteId(null);
           setVoteTimestamp('');
+          setHasSavedCert(false);
           setCurrentStep(1);
+          setAlreadyVotedModalZone(null);
         }
       }
 
@@ -1762,13 +1855,26 @@ export default function App() {
         colors: ['#0284c7', '#16a34a', '#dc2626', '#f59e0b', '#8b5cf6'],
       });
 
+      hasVotedRef.current = true;
+      votedOptionIdRef.current = selectedCandidate.id;
       setHasVoted(true);
+      setVotedOptionId(selectedCandidate.id);
+      setHasBallot(false);
+      setHasStamped(false);
+      setUserVoteId(null);
       setCurrentStep(4);
       const now = new Date();
       const timeStr = `${now.getFullYear()}년 ${now.getMonth() + 1}월 ${now.getDate()}일 ${String(
         now.getHours()
       ).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
       setVoteTimestamp(timeStr);
+      setHasSavedCert(true);
+      saveLocalVoteCertificateRecord(currentPoll.id, {
+        optionId: selectedCandidate.id,
+        timestamp: timeStr,
+        pollTitle: currentPoll.title,
+        nickname,
+      });
 
       // Refresh authoritative candidate tallies strictly from Supabase DB
       syncTalliesFromDB(currentPoll, freshCandidates);
@@ -1802,10 +1908,11 @@ export default function App() {
     setShowCertificate,
     nickname,
     syncTalliesFromDB,
+    isPollClosedForBoard,
   ]);
 
-  // Handle Station Interaction
-  const handleInteract = useCallback(() => {
+  // Handle Station Interaction (Blocks duplicate ballot issuance at Zone 1 and direct booth/box access when already voted)
+  const handleInteract = useCallback(async () => {
     if (!isActiveInRoom) return;
 
     if (activeZoneNear === 'exit') {
@@ -1814,9 +1921,14 @@ export default function App() {
       return;
     }
 
-    // If poll time has expired: Observer Mode (allow billboard & exit, block voting steps)
+    // 1. Closed Poll Handling: at Zone 1 (desk), never open SignatureModal — notify & open final ResultsModal directly
     if (isCurrentPollClosed) {
-      if (activeZoneNear === 'billboard') {
+      if (activeZoneNear === 'desk') {
+        sounds.playClick();
+        setIsSignatureOpen(false);
+        showToast('투표가 마감되어 투표용지를 교부할 수 없습니다.');
+        setIsResultsOpen(true);
+      } else if (activeZoneNear === 'billboard') {
         sounds.playClick();
         setIsResultsOpen(true);
       } else if (activeZoneNear) {
@@ -1828,51 +1940,136 @@ export default function App() {
       return;
     }
 
-    // If custom poll has reached its max capacity and user hasn't voted yet, lock voting
-    if (isCapacityReached && !hasVoted) {
-      if (activeZoneNear === 'billboard') {
+    if (activeZoneNear === 'billboard') {
+      sounds.playClick();
+      setIsResultsOpen(true);
+      return;
+    }
+
+    // 2. Zone 1 (Identity Verification & Ballot Issuance Desk): check voter roll BEFORE opening signature modal
+    if (activeZoneNear === 'desk') {
+      if (hasVoted || hasVotedRef.current) {
         sounds.playClick();
-        setIsResultsOpen(true);
-      } else if (activeZoneNear) {
+        setIsSignatureOpen(false);
+        setAlreadyVotedModalZone('desk');
+        return;
+      }
+
+      if (isCheckingVoterRollRef.current) return;
+      isCheckingVoterRollRef.current = true;
+      const pollIdAtCheck = currentPollRef.current.id;
+      let latestStatus: {
+        hasVoted: boolean;
+        optionId?: string;
+        timestamp?: string;
+        hasSavedCertificate?: boolean;
+      } = { hasVoted: false };
+      try {
+        latestStatus = await checkMyVoteStatus(pollIdAtCheck);
+      } finally {
+        isCheckingVoterRollRef.current = false;
+      }
+      if (currentPollRef.current.id !== pollIdAtCheck) return;
+
+      if (latestStatus.hasVoted) {
+        applyResolvedMyVoteStatus(pollIdAtCheck, latestStatus);
+        sounds.playClick();
+        setAlreadyVotedModalZone('desk');
+        return;
+      }
+
+      if (isCapacityReached) {
         sounds.playClick();
         showToast(
           `[정원 마감] 본 투표소는 최대 정원(${maxCapacity}명)에 도달하여 마감되었습니다. 4번 개표 전광판에서 최종 결과를 확인하세요!`
         );
+        return;
       }
-      return;
-    }
 
-    if (activeZoneNear === 'desk') {
       if (!hasBallot) {
         sounds.playClick();
         setIsSignatureOpen(true);
       } else {
         showToast('이미 본인 확인 및 투표용지 교부를 마쳤습니다. 2번 기표소로 이동하세요!');
       }
-    } else if (activeZoneNear === 'booth') {
-      if (!hasBallot) {
-        showToast('먼저 1번 교부대에서 본인 확인 후 투표용지를 수령해주세요!');
-      } else if (!hasStamped) {
-        sounds.playClick();
-        setIsBallotPaperOpen(true);
-      } else {
-        showToast('이미 기표를 완료하였습니다. 3번 투표함에 접은 투표용지를 넣어주세요!');
-      }
-    } else if (activeZoneNear === 'box') {
-      if (!hasBallot) {
-        showToast('먼저 1번 교부대에서 본인 확인 후 투표를 진행해주세요!');
-      } else if (!hasStamped) {
-        showToast('먼저 2번 기표소에서 비밀투표 후 투표용지를 접어와주세요!');
-      } else if (!hasVoted) {
-        handleCastBallot();
-      } else {
-        showToast('이미 소중한 한 표를 행사하셨습니다. 4번 개표 전광판을 확인하세요!');
-      }
-    } else if (activeZoneNear === 'billboard') {
-      sounds.playClick();
-      setIsResultsOpen(true);
+      return;
     }
-  }, [isActiveInRoom, activeZoneNear, isCurrentPollClosed, hasBallot, hasStamped, hasVoted, isCapacityReached, maxCapacity, showToast, handleCastBallot]);
+
+    // 3. Zone 2 (Voting Booth) & Zone 3 (Ballot Box): block duplicate voting even if approached directly without Zone 1
+    if (activeZoneNear === 'booth' || activeZoneNear === 'box') {
+      if (hasVoted || hasVotedRef.current) {
+        sounds.playClick();
+        setIsSignatureOpen(false);
+        setIsBallotPaperOpen(false);
+        setAlreadyVotedModalZone(activeZoneNear);
+        return;
+      }
+
+      if (!hasBallot) {
+        if (isCheckingVoterRollRef.current) return;
+        isCheckingVoterRollRef.current = true;
+        const pollIdAtCheck = currentPollRef.current.id;
+        let latestStatus: {
+          hasVoted: boolean;
+          optionId?: string;
+          timestamp?: string;
+          hasSavedCertificate?: boolean;
+        } = { hasVoted: false };
+        try {
+          latestStatus = await checkMyVoteStatus(pollIdAtCheck);
+        } finally {
+          isCheckingVoterRollRef.current = false;
+        }
+        if (currentPollRef.current.id !== pollIdAtCheck) return;
+
+        if (latestStatus.hasVoted) {
+          applyResolvedMyVoteStatus(pollIdAtCheck, latestStatus);
+          sounds.playClick();
+          setAlreadyVotedModalZone(activeZoneNear);
+          return;
+        }
+      }
+
+      if (isCapacityReached) {
+        sounds.playClick();
+        showToast(
+          `[정원 마감] 본 투표소는 최대 정원(${maxCapacity}명)에 도달하여 마감되었습니다. 4번 개표 전광판에서 최종 결과를 확인하세요!`
+        );
+        return;
+      }
+
+      if (activeZoneNear === 'booth') {
+        if (!hasBallot) {
+          showToast('먼저 1번 교부대에서 본인 확인 후 투표용지를 수령해주세요!');
+        } else if (!hasStamped) {
+          sounds.playClick();
+          setIsBallotPaperOpen(true);
+        } else {
+          showToast('이미 기표를 완료하였습니다. 3번 투표함에 접은 투표용지를 넣어주세요!');
+        }
+      } else {
+        if (!hasBallot) {
+          showToast('먼저 1번 교부대에서 본인 확인 후 투표를 진행해주세요!');
+        } else if (!hasStamped) {
+          showToast('먼저 2번 기표소에서 비밀투표 후 투표용지를 접어와주세요!');
+        } else {
+          handleCastBallot();
+        }
+      }
+    }
+  }, [
+    isActiveInRoom,
+    activeZoneNear,
+    isCurrentPollClosed,
+    hasBallot,
+    hasStamped,
+    hasVoted,
+    isCapacityReached,
+    maxCapacity,
+    showToast,
+    handleCastBallot,
+    applyResolvedMyVoteStatus,
+  ]);
 
   // Keyboard input listeners (Movement + Camera Q/E, +/-, R shortcuts; strictly blocked when typing or in modals)
   useEffect(() => {
@@ -2863,6 +3060,7 @@ export default function App() {
     setIsResultsOpen(false);
     setIsCertificateOpen(false);
     setIsExitModalOpen(false);
+    setAlreadyVotedModalZone(null);
     setIsChangingAvatar(false);
     setPinPromptPoll(null);
     setOperatorPinInput('');
@@ -2931,6 +3129,9 @@ export default function App() {
       isCinemaThemeRef.current = nextEffectiveTheme === 'cinema';
       outfitThemeRef.current = nextOutfitTheme;
       setIsChangingAvatar(false);
+      setAlreadyVotedModalZone(null);
+      setIsSignatureOpen(false);
+      setIsBallotPaperOpen(false);
       setPinPromptPoll(null);
       setOperatorPinInput('');
       setOperatorPinError(null);
@@ -2952,18 +3153,30 @@ export default function App() {
         });
       }
 
-      ensurePollAndOptionsExist(normalizedPoll).then(() => {
-        syncTalliesFromDB(normalizedPoll, normalizedPoll.candidates);
-      });
-
+      isCastingRef.current = false;
       if (isNewPoll) {
-        isCastingRef.current = false;
+        hasVotedRef.current = false;
+        votedOptionIdRef.current = null;
         setCurrentStep(1);
         setHasBallot(false);
         setHasStamped(false);
         setHasVoted(false);
         setUserVoteId(null);
+        setVotedOptionId(null);
+        setVoteTimestamp('');
+        setHasSavedCert(false);
+      } else {
+        setHasBallot(false);
+        setHasStamped(false);
+        setUserVoteId(null);
       }
+
+      // Immediately synchronize voter roll status (DB + local) upon poll selection/entry
+      syncMyVoteStatusForPoll(normalizedPoll.id);
+
+      ensurePollAndOptionsExist(normalizedPoll).then(() => {
+        syncTalliesFromDB(normalizedPoll, normalizedPoll.candidates);
+      });
 
       // Position camera cleanly onto the 3D polling station interior while keeping local avatar hidden until clicked
       isAvatarSpawnedRef.current = false;
@@ -2983,7 +3196,14 @@ export default function App() {
       setLobbyResultsPoll(null);
       setEntryStage('in_room');
     },
-    [normalizeTargetPoll, syncTalliesFromDB, handleCameraReset, spawnPos.x, spawnPos.z]
+    [
+      normalizeTargetPoll,
+      syncTalliesFromDB,
+      syncMyVoteStatusForPoll,
+      handleCameraReset,
+      spawnPos.x,
+      spawnPos.z,
+    ]
   );
 
   // One-click Avatar Selection -> immediately pop-spawn local 3D character (scale 0.2 -> 1.0), activate HUD, and connect multiplayer!
@@ -3036,11 +3256,18 @@ export default function App() {
     setIsAvatarSpawned(true);
     setEntryStage('in_room');
 
-    if (!isPollPermanent(normalizedPoll) && isPollExpired(normalizedPoll)) {
-      showToast(`🏁 [${normalizedPoll.title}] 투표가 마감되어 개표 참관 모드로 입장했습니다!`);
-    } else {
-      showToast(`[${normalizedPoll.title}] 투표소에 입장했습니다! 1번 교부대로 이동하세요.`);
-    }
+    syncMyVoteStatusForPoll(normalizedPoll.id).then((status) => {
+      if (currentPollRef.current.id !== normalizedPoll.id) return;
+      if (!isPollPermanent(normalizedPoll) && isPollExpired(normalizedPoll)) {
+        showToast(`🏁 [${normalizedPoll.title}] 투표가 마감되어 개표 참관 모드로 입장했습니다!`);
+      } else if (status?.hasVoted || hasVotedRef.current) {
+        showToast(
+          `✅ [${normalizedPoll.title}] 이미 투표를 완료하셨습니다. 자유롭게 참관하거나 1번 교부대에서 재투표할 수 있습니다.`
+        );
+      } else {
+        showToast(`[${normalizedPoll.title}] 투표소에 입장했습니다! 1번 교부대로 이동하세요.`);
+      }
+    });
   };
 
   // In-Room Live Avatar & Nickname Hot-Swap: preserves 100% of current (x, y, z), rotation.y, camera, and voting progress!
@@ -3133,25 +3360,37 @@ export default function App() {
   };
 
   // Re-vote / Reset for current poll (deletes user's DB vote, syncs tallies, resets state & moves avatar to Zone 1)
-  const handleResetSimulation = async () => {
+  const handleResetSimulation = async (options?: {
+    openSignatureImmediately?: boolean;
+    moveAvatarToDesk?: boolean;
+  }) => {
     sounds.playClick();
     isCastingRef.current = false;
-    const res = await resetMyVote(currentPoll.id, userVoteId || undefined);
+    const prevOption = votedOptionIdRef.current || userVoteId || undefined;
+    const res = await resetMyVote(currentPoll.id, prevOption);
 
+    hasVotedRef.current = false;
+    votedOptionIdRef.current = null;
     setCurrentStep(1);
     setHasBallot(false);
     setHasStamped(false);
     setHasVoted(false);
     setUserVoteId(null);
+    setVotedOptionId(null);
     setVoteTimestamp('');
+    setHasSavedCert(false);
     setIsResultsOpen(false);
     setIsCertificateOpen(false);
     setIsExitModalOpen(false);
+    setAlreadyVotedModalZone(null);
 
-    if (playerRef.current) {
+    const shouldMoveToDesk = options?.moveAvatarToDesk !== false;
+    if (shouldMoveToDesk && playerRef.current) {
       playerRef.current.group.position.set(-6.5, 0, -2.3);
       playerRef.current.lookAtAngle(Math.PI);
       lastBroadcastPosRef.current = { x: -6.5, z: -2.3, rotY: Math.PI };
+      cameraStateRef.current.targetPanOffset.set(0, 0, 0);
+      setActiveZoneNear('desk');
       roomHandleRef.current?.sendMove(
         -6.5,
         -2.3,
@@ -3164,10 +3403,30 @@ export default function App() {
 
     await syncTalliesFromDB(currentPoll, currentPoll.candidates);
 
+    if (options?.openSignatureImmediately && !isPollExpired(currentPoll)) {
+      setIsSignatureOpen(true);
+      showToast('기존 투표가 취소되었습니다. 본인확인 서명 후 새 투표용지를 교부받으세요!');
+      return;
+    }
+
     if (!res.success && res.error) {
       showToast(`로컬 투표 기록을 초기화했습니다. (DB 알림: ${res.error})`);
     } else {
       showToast('기존 투표가 초기화되었습니다. 1번 본인확인대에서 바로 재투표를 진행하세요!');
+    }
+  };
+
+  const handleRevoteFromAlreadyVotedModal = async () => {
+    if (isRevotingFromModal) return;
+    const sourceZone = alreadyVotedModalZone;
+    setIsRevotingFromModal(true);
+    try {
+      await handleResetSimulation({
+        openSignatureImmediately: true,
+        moveAvatarToDesk: sourceZone !== 'desk',
+      });
+    } finally {
+      setIsRevotingFromModal(false);
     }
   };
 
@@ -3310,7 +3569,7 @@ export default function App() {
             sounds.playClick();
             setIsResultsOpen(true);
           }}
-          onReset={handleResetSimulation}
+          onReset={() => handleResetSimulation()}
           isMuted={isMuted}
           onToggleMute={handleToggleMute}
           nickname={nickname}
@@ -3602,12 +3861,17 @@ export default function App() {
                     buildOfficialChannelState(zeroedCandidates, onlineCountRef.current)
                   );
                 }
+                hasVotedRef.current = false;
+                votedOptionIdRef.current = null;
                 setHasVoted(false);
+                setVotedOptionId(null);
                 setHasBallot(false);
                 setHasStamped(false);
                 setUserVoteId(null);
                 setVoteTimestamp('');
+                setHasSavedCert(false);
                 setCurrentStep(1);
+                setAlreadyVotedModalZone(null);
                 envResultRef.current?.updateElectionPosterWall(
                   resetCurrent.title,
                   zeroedCandidates
@@ -3775,8 +4039,126 @@ export default function App() {
         </div>
       )}
 
+      {/* 3-B. Voter Roll Notice Modal (Blocks duplicate ballot issuance at Zone 1 & direct Zone 2/3 access when already voted) */}
+      {alreadyVotedModalZone && (
+        <div
+          onClick={() => {
+            if (!isRevotingFromModal) {
+              sounds.playClick();
+              setAlreadyVotedModalZone(null);
+            }
+          }}
+          className="fixed inset-0 z-[65] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-150"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative w-full max-w-md bg-slate-900 border border-emerald-500/45 rounded-2xl p-5 sm:p-6 shadow-2xl text-slate-100"
+          >
+            <button
+              type="button"
+              disabled={isRevotingFromModal}
+              onClick={() => {
+                sounds.playClick();
+                setAlreadyVotedModalZone(null);
+              }}
+              className="absolute top-3.5 right-3.5 p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white transition cursor-pointer disabled:opacity-50"
+              aria-label="닫기"
+            >
+              <X className="w-4 h-4" />
+            </button>
+
+            <div className="flex items-start gap-3 mb-3.5 pr-6">
+              <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-400/50 text-emerald-300 flex items-center justify-center shrink-0">
+                <ClipboardCheck className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-[11px] font-bold text-emerald-300 mb-0.5">
+                  보트버스 선거관리위원회 · 선거인명부 대조 완료
+                </p>
+                <h3 className="text-sm sm:text-base font-extrabold text-white leading-snug break-keep">
+                  {alreadyVotedModalZone === 'desk'
+                    ? '📋 선거인명부 확인 안내 — 이미 투표 완료'
+                    : '📋 이미 투표를 완료하셨습니다'}
+                </h3>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-slate-800/75 border border-slate-700/80 p-3.5 mb-4 text-xs sm:text-[13px] text-slate-200 leading-relaxed break-keep">
+              선거인명부 조회 결과, 본 투표소에서 이미 소중한 한 표를 행사하셨습니다. 투표용지는 중복 교부받을 수 없으며, 선택을 변경하시려면 기존 투표를 취소하고 재투표하실 수 있습니다.
+            </div>
+
+            <div className="space-y-2">
+              <button
+                type="button"
+                disabled={isRevotingFromModal}
+                onClick={handleRevoteFromAlreadyVotedModal}
+                className="w-full py-3 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 transition cursor-pointer shadow-lg shadow-sky-950/40"
+              >
+                {isRevotingFromModal ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                    <span>기존 투표 취소 및 새 용지 준비 중...</span>
+                  </>
+                ) : (
+                  <>
+                    <RotateCcw className="w-4 h-4 shrink-0" />
+                    <span>
+                      {alreadyVotedModalZone === 'desk'
+                        ? '🔄 재투표하기 (기존 표 취소 후 새 용지 받기)'
+                        : '🔄 재투표하기 (기존 표 취소 후 1번 본인확인대로 이동)'}
+                    </span>
+                  </>
+                )}
+              </button>
+
+              {(hasSavedCert || Boolean(voteTimestamp) || hasVoted) && (
+                <button
+                  type="button"
+                  disabled={isRevotingFromModal}
+                  onClick={() => {
+                    sounds.playClick();
+                    setAlreadyVotedModalZone(null);
+                    setIsCertificateOpen(true);
+                  }}
+                  className="w-full py-2.5 px-4 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-400/45 text-emerald-200 hover:text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition cursor-pointer"
+                >
+                  <FileCheck className="w-4 h-4 text-emerald-300 shrink-0" />
+                  <span>🎫 내 투표확인증 보기</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={isRevotingFromModal}
+                onClick={() => {
+                  sounds.playClick();
+                  setAlreadyVotedModalZone(null);
+                  setIsResultsOpen(true);
+                }}
+                className="w-full py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600/90 text-sky-200 hover:text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition cursor-pointer"
+              >
+                <BarChart3 className="w-4 h-4 text-sky-400 shrink-0" />
+                <span>📊 개표 전광판 · 방명록 보기</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isRevotingFromModal}
+                onClick={() => {
+                  sounds.playClick();
+                  setAlreadyVotedModalZone(null);
+                }}
+                className="w-full py-2.5 px-4 rounded-xl bg-slate-950/70 hover:bg-slate-800 border border-slate-700/80 text-slate-300 hover:text-white font-semibold text-xs transition cursor-pointer"
+              >
+                닫기 (투표소 둘러보기)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 4. Step 1: Signature Modal */}
-      {isSignatureOpen && (
+      {isSignatureOpen && !hasVoted && (
         <SignatureModal
           nickname={nickname}
           onComplete={handleSignatureComplete}
@@ -3785,7 +4167,7 @@ export default function App() {
       )}
 
       {/* 5. Step 2: Ballot Paper Voting Modal */}
-      {isBallotPaperOpen && (
+      {isBallotPaperOpen && !hasVoted && (
         <BallotPaperModal
           candidates={candidates}
           pollTitle={currentPoll.title}
@@ -3804,7 +4186,7 @@ export default function App() {
           pollId={currentPoll.id}
           nickname={nickname}
           maxVoters={maxCapacity}
-          userVoteId={userVoteId}
+          userVoteId={userVoteId || votedOptionId}
           isClosed={isCurrentPollClosed}
           expiresAt={currentPoll.expiresAt}
           isPermanent={isPollPermanent(currentPoll)}
@@ -3835,7 +4217,7 @@ export default function App() {
             setIsResultsOpen(false);
             setIsCertificateOpen(true);
           }}
-          onResetVotes={handleResetSimulation}
+          onResetVotes={() => handleResetSimulation()}
           onSwitchPoll={handleReturnToLobby}
           onClose={() => setIsResultsOpen(false)}
         />
@@ -3848,14 +4230,14 @@ export default function App() {
           avatarType={avatarType}
           outfitTheme={outfitTheme}
           pollTitle={currentPoll.title}
-          timestamp={voteTimestamp || '2026년 11월 7일 14:30'}
+          timestamp={voteTimestamp || '본 투표소 투표 완료 확인'}
           onClose={() => setIsCertificateOpen(false)}
           onOpenResults={() => {
             setIsCertificateOpen(false);
             setIsResultsOpen(true);
           }}
           onOpenLobby={handleReturnToLobby}
-          onRestart={handleResetSimulation}
+          onRestart={() => handleResetSimulation()}
         />
       )}
 
@@ -3870,7 +4252,7 @@ export default function App() {
             setIsResultsOpen(true);
           }}
           onOpenLobby={handleReturnToLobby}
-          onRevote={handleResetSimulation}
+          onRevote={() => handleResetSimulation()}
           onClose={() => setIsExitModalOpen(false)}
         />
       )}

@@ -124,23 +124,23 @@ export const CollapsibleHUD: React.FC<CollapsibleHUDProps> = ({
   const getPromptLabel = () => {
     switch (activeZoneNear) {
       case 'desk':
-        if (isClosed) return '🏁 투표 마감 (개표 참관 모드)';
+        if (isClosed) return '🏁 투표 마감 (최종 개표결과 보기)';
         return hasVoted
-          ? '1번 교부대 (투표 완료)'
+          ? '📋 이미 투표 완료 (재투표 · 확인증 안내)'
           : currentStep === 1
           ? '본인 확인 서명하기'
           : '교부대 안내 확인';
       case 'booth':
         if (isClosed) return '🏁 투표 마감 (개표 참관 모드)';
         return hasVoted
-          ? '2번 기표소 (투표 완료)'
+          ? '📋 이미 투표 완료 (재투표 · 참관 안내)'
           : currentStep === 2
           ? '기표소 입장 및 투표하기'
           : '기표소 살펴보기';
       case 'box':
         if (isClosed) return '🏁 투표 마감 · 4번 전광판에서 결과 확인';
         return hasVoted
-          ? '✅ 투표 완료! 전광판 · 출구로 이동하세요'
+          ? '📋 이미 투표 완료 (재투표 · 결과 확인)'
           : currentStep === 3
           ? '투표함에 용지 넣기'
           : '투표함 살펴보기';
@@ -168,11 +168,15 @@ export const CollapsibleHUD: React.FC<CollapsibleHUDProps> = ({
                 className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold border whitespace-nowrap shrink-0 ${
                   isClosed
                     ? 'bg-rose-500/20 border-rose-400/40 text-rose-200'
+                    : hasVoted
+                    ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200'
                     : 'bg-sky-500/20 border-sky-400/40 text-sky-300'
                 }`}
               >
                 {isClosed
                   ? '🏁 개표참관'
+                  : hasVoted
+                  ? '✅ 투표 완료 (자유 참관 중)'
                   : `${currentStep}/4 ${steps[currentStep - 1]?.title || ''}`}
               </span>
               <span className="text-[11px] sm:text-xs font-bold text-white truncate min-w-0">
@@ -438,6 +442,11 @@ export const CollapsibleHUD: React.FC<CollapsibleHUDProps> = ({
                           🔒 마감 후 공개
                         </span>
                       )}
+                      {hasVoted && !isClosed && (
+                        <span className="inline-block ml-1.5 px-1.5 py-0.2 rounded bg-emerald-500/20 border border-emerald-400/45 text-emerald-200 text-[9.5px] sm:text-[10px] font-extrabold whitespace-nowrap align-middle">
+                          ✅ 투표 완료 (자유 참관 중)
+                        </span>
+                      )}
                     </span>
                   </div>
 
@@ -510,13 +519,15 @@ export const CollapsibleHUD: React.FC<CollapsibleHUDProps> = ({
               {/* 4-Step Process Pipeline */}
               <div className="grid grid-cols-4 gap-1 sm:gap-2 text-center mt-1.5 pt-1.5 sm:mt-2 sm:pt-2 border-t border-slate-800/80 animate-in fade-in duration-150">
                 {steps.map((s) => {
-                  const isPast = s.num < currentStep;
-                  const isCurrent = s.num === currentStep;
+                  const isPast = hasVoted ? s.num < 4 : s.num < currentStep;
+                  const isCurrent = hasVoted ? s.num === 4 : s.num === currentStep;
                   const isResultsTab = s.num === 4;
 
                   const cardClasses = `p-1 sm:p-1.5 rounded-lg sm:rounded-xl border transition-all ${
                     isCurrent
-                      ? 'bg-sky-500/15 border-sky-400 text-sky-200 ring-1 ring-sky-400/30 shadow-sm'
+                      ? hasVoted
+                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 ring-1 ring-emerald-400/35 shadow-sm'
+                        : 'bg-sky-500/15 border-sky-400 text-sky-200 ring-1 ring-sky-400/30 shadow-sm'
                       : isPast
                       ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-300'
                       : 'bg-slate-800/40 border-slate-700/60 text-slate-400'
@@ -532,20 +543,28 @@ export const CollapsibleHUD: React.FC<CollapsibleHUDProps> = ({
                         <span
                           className={`w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-full flex items-center justify-center text-[9px] sm:text-[10px] font-bold shrink-0 ${
                             isCurrent
-                              ? 'bg-sky-500 text-white'
+                              ? hasVoted
+                                ? 'bg-emerald-500 text-white'
+                                : 'bg-sky-500 text-white'
                               : isPast
                               ? 'bg-emerald-500 text-white'
                               : 'bg-slate-700 text-slate-300'
                           }`}
                         >
-                          {s.num}
+                          {isPast ? '✓' : s.num}
                         </span>
                         <span className="text-[10px] sm:text-xs font-bold text-white whitespace-nowrap">
-                          {s.title}
+                          {isResultsTab && hasVoted && !isClosed ? '투표완료' : s.title}
                         </span>
                       </div>
                       <p className="text-[9px] sm:text-[10px] text-slate-400 hidden sm:block truncate mt-0.5">
-                        {isResultsTab ? '터치하여 전광판 열기' : s.sub}
+                        {isResultsTab
+                          ? hasVoted && !isClosed
+                            ? '투표 완료 (자유 참관 중)'
+                            : '터치하여 전광판 열기'
+                          : hasVoted && !isClosed
+                          ? '참여 완료'
+                          : s.sub}
                       </p>
                     </>
                   );
@@ -622,30 +641,26 @@ export const CollapsibleHUD: React.FC<CollapsibleHUDProps> = ({
       {/* Bottom-Center Zone Action Trigger Prompt (positioned cleanly above joystick & bottom dock) */}
       {activeZoneNear && (
         <div className="absolute bottom-36 sm:bottom-24 left-1/2 -translate-x-1/2 z-30 pointer-events-auto w-max max-w-[92vw]">
-          {hasVoted && activeZoneNear === 'box' ? (
-            <div className="px-4 py-2 rounded-full bg-slate-900/90 border border-emerald-500/40 text-emerald-300 text-xs font-bold shadow-xl backdrop-blur-md text-center">
-              {getPromptLabel()}
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                sounds.playClick();
-                onInteract();
-              }}
-              className={`flex items-center gap-2.5 px-5 py-3 sm:px-6 sm:py-3.5 rounded-2xl text-white font-bold text-xs sm:text-base shadow-2xl border-2 border-white/25 active:scale-95 transition-all cursor-pointer whitespace-nowrap ${
-                activeZoneNear === 'exit' || activeZoneNear === 'billboard'
-                  ? 'bg-gradient-to-r from-emerald-500 via-teal-600 to-sky-600 hover:from-emerald-400 hover:to-sky-500 shadow-emerald-500/35'
-                  : 'bg-gradient-to-r from-sky-500 via-blue-600 to-indigo-600 hover:from-sky-400 hover:to-indigo-500 shadow-blue-500/40'
-              }`}
-            >
-              <Sparkles className="w-4 h-4 sm:w-5 sm:h-5 text-yellow-300 shrink-0" />
-              <span>{getPromptLabel()}</span>
-              <span className="hidden sm:inline-block px-2 py-0.5 rounded-md bg-white/20 text-xs font-mono">
-                Space 키
-              </span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => {
+              sounds.playClick();
+              onInteract();
+            }}
+            className={`flex items-center gap-2.5 px-5 py-3 sm:px-6 sm:py-3.5 rounded-2xl text-white font-bold text-xs sm:text-base shadow-2xl border-2 border-white/25 active:scale-95 transition-all cursor-pointer whitespace-nowrap ${
+              activeZoneNear === 'exit' ||
+              activeZoneNear === 'billboard' ||
+              (hasVoted && !isClosed)
+                ? 'bg-gradient-to-r from-emerald-500 via-teal-600 to-sky-600 hover:from-emerald-400 hover:to-sky-500 shadow-emerald-500/35'
+                : 'bg-gradient-to-r from-sky-500 via-blue-600 to-indigo-600 hover:from-sky-400 hover:to-indigo-500 shadow-blue-500/40'
+            }`}
+          >
+            <Sparkles className="w-4 h-4 sm:w-5 sm:h-5 text-yellow-300 shrink-0" />
+            <span>{getPromptLabel()}</span>
+            <span className="hidden sm:inline-block px-2 py-0.5 rounded-md bg-white/20 text-xs font-mono">
+              Space 키
+            </span>
+          </button>
         </div>
       )}
 

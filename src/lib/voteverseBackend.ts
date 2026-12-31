@@ -1431,6 +1431,7 @@ export function clearLocalVoteCache(pollId: string): void {
     localStorage.removeItem(`vps_cert_${pollId}`);
     localStorage.removeItem(`voteverse_cert_${pollId}`);
     localStorage.removeItem(`vps_vote_timestamp_${pollId}`);
+    localStorage.removeItem(`vps_revote_uuids_${pollId}`);
 
     const keysToRemove: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {
@@ -1442,6 +1443,7 @@ export function clearLocalVoteCache(pollId: string): void {
           k.startsWith('vps_last_option_') ||
           k.startsWith('vps_cert_') ||
           k.startsWith('voteverse_cert_') ||
+          k.startsWith('vps_revote_uuids_') ||
           k.startsWith('vps_vote_'))
       ) {
         keysToRemove.push(k);
@@ -1494,58 +1496,172 @@ async function collectCurrentVoterIds(pollId?: string): Promise<string[]> {
   return Array.from(ids);
 }
 
+export interface MyVoteStatusResult {
+  hasVoted: boolean;
+  optionId?: string;
+  timestamp?: string;
+  hasSavedCertificate?: boolean;
+}
+
 /**
- * Check if current user/browser has already voted for this poll (using votes.voter_id)
- * Automatically clears stale localStorage cache when DB shows no vote or 0 total votes
+ * Synchronous snapshot of localStorage vote completion & saved certificate info
  */
-export async function checkHasVotedVoteverse(pollId: string): Promise<boolean> {
+export function getLocalVoteStatusSnapshot(pollId: string): MyVoteStatusResult {
+  if (!pollId || typeof window === 'undefined') {
+    return { hasVoted: false };
+  }
+  try {
+    const votedFlag = localStorage.getItem(STORAGE_KEY_VOTED_PREFIX + pollId) === 'true';
+    const lastOpt = localStorage.getItem(`vps_last_option_${pollId}`) || undefined;
+    let ts = localStorage.getItem(`vps_vote_timestamp_${pollId}`) || undefined;
+    const rawCert =
+      localStorage.getItem(`vps_cert_${pollId}`) ||
+      localStorage.getItem(`voteverse_cert_${pollId}`);
+    let hasCert = Boolean(ts || rawCert);
+    if (rawCert) {
+      try {
+        const parsed = JSON.parse(rawCert);
+        if (!ts && typeof parsed?.timestamp === 'string' && parsed.timestamp.trim()) {
+          ts = parsed.timestamp.trim();
+        }
+        hasCert = true;
+      } catch {
+        // ignore malformed json
+      }
+    }
+    if (!votedFlag) {
+      return { hasVoted: false };
+    }
+    return {
+      hasVoted: true,
+      optionId: lastOpt,
+      timestamp: ts,
+      hasSavedCertificate: hasCert || votedFlag,
+    };
+  } catch {
+    return { hasVoted: false };
+  }
+}
+
+/**
+ * Persists local vote completion & digital certificate metadata for instant restoration
+ */
+export function saveLocalVoteCertificateRecord(
+  pollId: string,
+  payload: {
+    optionId?: string;
+    timestamp: string;
+    pollTitle?: string;
+    nickname?: string;
+  }
+): void {
+  if (!pollId || typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(STORAGE_KEY_VOTED_PREFIX + pollId, 'true');
+    if (payload.optionId) {
+      localStorage.setItem(`vps_last_option_${pollId}`, payload.optionId);
+    }
+    if (payload.timestamp) {
+      localStorage.setItem(`vps_vote_timestamp_${pollId}`, payload.timestamp);
+    }
+    localStorage.setItem(
+      `vps_cert_${pollId}`,
+      JSON.stringify({
+        pollId,
+        optionId: payload.optionId,
+        timestamp: payload.timestamp,
+        pollTitle: payload.pollTitle,
+        nickname: payload.nickname,
+      })
+    );
+  } catch {
+    // ignore storage error
+  }
+}
+
+/**
+ * Authoritatively checks whether the current user has already voted in `pollId`.
+ * 1) If DB poll_options totalVotes === 0 (operator 0-vote reset), clears stale localStorage and returns { hasVoted: false }.
+ * 2) Queries public.votes (id, option_id) using exact voter_id set (anonymous auth user.id + browser UUID + revote UUIDs).
+ * 3) Returns { hasVoted: true, optionId } when either public.votes row or valid non-reset local vote record exists.
+ */
+export async function checkMyVoteStatus(pollId: string): Promise<MyVoteStatusResult> {
+  if (!pollId) {
+    return { hasVoted: false };
+  }
+
+  const localSnap = getLocalVoteStatusSnapshot(pollId);
+
   if (isSupabaseConfigured && supabase) {
     try {
-      const voterIds = await collectCurrentVoterIds(pollId);
-
-      const { data, error } = await supabase
-        .from('votes')
-        .select('id')
-        .eq('poll_id', pollId)
-        .in('voter_id', voterIds)
-        .limit(1);
-
-      if (!error && data) {
-        if (data.length > 0) {
-          try {
-            localStorage.setItem(STORAGE_KEY_VOTED_PREFIX + pollId, 'true');
-          } catch {
-            // ignore
-          }
-          return true;
-        }
-        clearLocalVoteCache(pollId);
-        return false;
-      }
-
-      // If votes SELECT is blocked by RLS, check if poll_options total is 0 (DB wiped)
-      const { data: optsData } = await supabase
+      // 1. Check DB total vote count first: if operator reset poll to 0 votes, wipe stale local vote cache
+      const { data: optsData, error: optsError } = await supabase
         .from('poll_options')
         .select('vote_count')
         .eq('poll_id', pollId);
-      if (optsData) {
-        const total = optsData.reduce((s: number, r: any) => s + (Number(r.vote_count) || 0), 0);
-        if (total === 0) {
+
+      if (!optsError && Array.isArray(optsData) && optsData.length > 0) {
+        const totalVotes = optsData.reduce(
+          (sum: number, row: any) => sum + (Number(row?.vote_count) || 0),
+          0
+        );
+        if (totalVotes === 0) {
           clearLocalVoteCache(pollId);
-          return false;
+          return { hasVoted: false };
         }
       }
+
+      // 2. Query public.votes with exact schema columns (id, option_id, poll_id, voter_id)
+      const voterIds = await collectCurrentVoterIds(pollId);
+      if (voterIds.length > 0) {
+        const { data: voteRows, error: voteError } = await supabase
+          .from('votes')
+          .select('id, option_id')
+          .eq('poll_id', pollId)
+          .in('voter_id', voterIds)
+          .limit(1);
+
+        if (!voteError && Array.isArray(voteRows) && voteRows.length > 0) {
+          const dbOptionId = voteRows[0]?.option_id
+            ? String(voteRows[0].option_id)
+            : localSnap.optionId;
+          try {
+            localStorage.setItem(STORAGE_KEY_VOTED_PREFIX + pollId, 'true');
+            if (dbOptionId) {
+              localStorage.setItem(`vps_last_option_${pollId}`, dbOptionId);
+            }
+          } catch {
+            // ignore
+          }
+          return {
+            hasVoted: true,
+            optionId: dbOptionId,
+            timestamp: localSnap.timestamp,
+            hasSavedCertificate: Boolean(localSnap.hasSavedCertificate || localSnap.timestamp),
+          };
+        }
+      }
+
+      // 3. Valid local vote record (e.g. when RLS hides SELECT on public.votes while totalVotes > 0)
+      if (localSnap.hasVoted) {
+        return localSnap;
+      }
+
+      return { hasVoted: false };
     } catch (err) {
-      console.warn('[checkHasVotedVoteverse error]', err);
+      console.warn('[checkMyVoteStatus error]', err);
     }
   }
 
-  // Fallback to localStorage cache only when offline or DB query unavailable
-  try {
-    return localStorage.getItem(STORAGE_KEY_VOTED_PREFIX + pollId) === 'true';
-  } catch {
-    return false;
-  }
+  return localSnap;
+}
+
+/**
+ * Check if current user/browser has already voted for this poll (delegates to checkMyVoteStatus)
+ */
+export async function checkHasVotedVoteverse(pollId: string): Promise<boolean> {
+  const status = await checkMyVoteStatus(pollId);
+  return status.hasVoted;
 }
 
 /**
@@ -1566,6 +1682,10 @@ export async function resetMyVote(
   }
   const fallbackOptionId = previousOptionId || cachedLastOption || undefined;
 
+  // Collect voter IDs (including any revote UUIDs) BEFORE clearing local vote cache
+  const voterIds =
+    isSupabaseConfigured && supabase ? await collectCurrentVoterIds(pollId) : [];
+
   // Always clear localStorage vote completion & certificate data
   clearLocalVoteCache(pollId);
 
@@ -1574,7 +1694,6 @@ export async function resetMyVote(
   }
 
   try {
-    const voterIds = await collectCurrentVoterIds(pollId);
     if (voterIds.length === 0) {
       return { success: true, deletedCount: 0 };
     }
@@ -1936,10 +2055,15 @@ export async function castVote(
       }
     }
 
-    try {
-      localStorage.setItem(STORAGE_KEY_VOTED_PREFIX + pollId, 'true');
-      localStorage.setItem(`vps_last_option_${pollId}`, candidateId);
-    } catch {}
+    const now = new Date();
+    const formattedTs = `${now.getFullYear()}년 ${now.getMonth() + 1}월 ${now.getDate()}일 ${String(
+      now.getHours()
+    ).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    saveLocalVoteCertificateRecord(pollId, {
+      optionId: candidateId,
+      timestamp: formattedTs,
+      pollTitle: resolvedPoll?.title,
+    });
 
     // d) Immediately SELECT latest vote_count list for this poll_id from public.poll_options
     const tallies: Record<string, number> = {};
