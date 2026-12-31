@@ -90,6 +90,56 @@ function drawCoverRect(
 }
 
 /**
+ * Draws a source rect onto a destination rect with object-fit: contain semantics on a dark cinema matte,
+ * preventing any top/bottom/left/right cropping of user-edited movie posters.
+ */
+function drawContainRect(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  sx: number,
+  sy: number,
+  sw: number,
+  sh: number,
+  dx: number,
+  dy: number,
+  dw: number,
+  dh: number,
+  matteColor = '#141722'
+): void {
+  ctx.fillStyle = matteColor;
+  ctx.fillRect(dx, dy, dw, dh);
+
+  if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
+  const srcRatio = sw / sh;
+  const dstRatio = dw / dh;
+
+  // If aspect ratio already matches 2:3 within 1.5%, fill cleanly without hairline seams
+  if (Math.abs(srcRatio - dstRatio) <= 0.015) {
+    ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh);
+    return;
+  }
+
+  let renderW = dw;
+  let renderH = dh;
+  let renderX = dx;
+  let renderY = dy;
+
+  if (srcRatio > dstRatio) {
+    // Wider than 2:3 -> fit width, letterbox top & bottom with #141722
+    renderW = dw;
+    renderH = dw / srcRatio;
+    renderY = dy + (dh - renderH) / 2;
+  } else {
+    // Taller/narrower than 2:3 -> fit height, pillarbox left & right with #141722
+    renderH = dh;
+    renderW = dh * srcRatio;
+    renderX = dx + (dw - renderW) / 2;
+  }
+
+  ctx.drawImage(img, sx, sy, sw, sh, renderX, renderY, renderW, renderH);
+}
+
+/**
  * Produces a cached cropped square JPEG data URL from a CandidateImageCrop for crisp <img> & Lightbox display.
  */
 export function getCroppedImageDataUrl(
@@ -194,17 +244,34 @@ export function drawCandidateFallbackArt(
   if (options?.isCinema) {
     const cx = dx + dw / 2;
     const s = Math.min(dw, dh) / 100;
+    const themeColor = candidate.accentBg || '#D97706';
     ctx.save();
     const grad = ctx.createLinearGradient(dx, dy, dx + dw, dy + dh);
-    grad.addColorStop(0, '#16192B');
-    grad.addColorStop(0.55, '#251726');
-    grad.addColorStop(1, '#12131E');
+    grad.addColorStop(0, '#141722');
+    grad.addColorStop(0.5, '#1D2233');
+    grad.addColorStop(1, '#10131C');
     ctx.fillStyle = grad;
     ctx.fillRect(dx, dy, dw, dh);
 
-    // Subtle spotlight glow from top center
-    const spot = ctx.createRadialGradient(cx, dy + dh * 0.25, 2 * s, cx, dy + dh * 0.35, Math.max(dw, dh) * 0.65);
-    spot.addColorStop(0, 'rgba(245, 196, 81, 0.24)');
+    // Movie theme color ambient glow + top warm spotlight
+    ctx.save();
+    ctx.globalAlpha = 0.28;
+    const themeGlow = ctx.createRadialGradient(
+      cx,
+      dy + dh * 0.36,
+      4 * s,
+      cx,
+      dy + dh * 0.42,
+      Math.max(dw, dh) * 0.68
+    );
+    themeGlow.addColorStop(0, themeColor);
+    themeGlow.addColorStop(1, 'rgba(20, 23, 34, 0)');
+    ctx.fillStyle = themeGlow;
+    ctx.fillRect(dx, dy, dw, dh);
+    ctx.restore();
+
+    const spot = ctx.createRadialGradient(cx, dy + dh * 0.2, 2 * s, cx, dy + dh * 0.32, Math.max(dw, dh) * 0.55);
+    spot.addColorStop(0, 'rgba(245, 196, 81, 0.2)');
     spot.addColorStop(1, 'rgba(245, 196, 81, 0)');
     ctx.fillStyle = spot;
     ctx.fillRect(dx, dy, dw, dh);
@@ -937,13 +1004,21 @@ export async function drawCandidateVisualOnCanvas(
         img.naturalHeight,
         candidate.imageCrop
       );
-      drawCoverRect(ctx, img, sx, sy, sw, sh, dx, dy, dw, dh);
+      if (options?.isCinema) {
+        drawContainRect(ctx, img, sx, sy, sw, sh, dx, dy, dw, dh, '#141722');
+      } else {
+        drawCoverRect(ctx, img, sx, sy, sw, sh, dx, dy, dw, dh);
+      }
       drewPhoto = true;
     }
   } else if (candidate.imageUrl) {
     const img = await loadImageCached(candidate.imageUrl);
     if (img) {
-      drawCoverRect(ctx, img, 0, 0, img.naturalWidth, img.naturalHeight, dx, dy, dw, dh);
+      if (options?.isCinema) {
+        drawContainRect(ctx, img, 0, 0, img.naturalWidth, img.naturalHeight, dx, dy, dw, dh, '#141722');
+      } else {
+        drawCoverRect(ctx, img, 0, 0, img.naturalWidth, img.naturalHeight, dx, dy, dw, dh);
+      }
       drewPhoto = true;
     }
   }
@@ -959,15 +1034,17 @@ export async function drawCandidateVisualOnCanvas(
 }
 
 /**
- * Compresses an uploaded image file client-side into a crisp center-cropped JPEG Data URL.
- * - Default ('classic'): 240x240 square (quality 0.72)
- * - Cinema poster ('cinema'): pass targetWidth=320, quality=0.78, targetHeight=480 for 2:3 vertical poster
+ * Compresses an uploaded image file client-side into a crisp JPEG Data URL.
+ * - Default ('classic'): 240x240 square center-cropped ('cover', quality 0.72)
+ * - Cinema poster ('cinema'): 320x480 (2:3 vertical) uncropped ('contain' on #141722 matte, quality 0.8)
  */
 export function compressImageFileToDataUrl(
   file: File,
   targetWidth = 240,
   quality = 0.72,
-  targetHeight = targetWidth
+  targetHeight = targetWidth,
+  fitMode: 'cover' | 'contain' = 'cover',
+  matteColor?: string
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -984,9 +1061,26 @@ export function compressImageFileToDataUrl(
           reject(new Error('이미지 압축 캔버스를 초기화할 수 없습니다.'));
           return;
         }
-        ctx.fillStyle = targetHeight > targetWidth ? '#0F172A' : '#FFFFFF';
+        const resolvedMatte = matteColor || (targetHeight > targetWidth ? '#141722' : '#FFFFFF');
+        ctx.fillStyle = resolvedMatte;
         ctx.fillRect(0, 0, targetWidth, targetHeight);
-        drawCoverRect(ctx, img, 0, 0, img.naturalWidth, img.naturalHeight, 0, 0, targetWidth, targetHeight);
+        if (fitMode === 'contain') {
+          drawContainRect(
+            ctx,
+            img,
+            0,
+            0,
+            img.naturalWidth,
+            img.naturalHeight,
+            0,
+            0,
+            targetWidth,
+            targetHeight,
+            resolvedMatte
+          );
+        } else {
+          drawCoverRect(ctx, img, 0, 0, img.naturalWidth, img.naturalHeight, 0, 0, targetWidth, targetHeight);
+        }
         resolve(canvas.toDataURL('image/jpeg', quality));
       };
       img.src = String(reader.result || '');
@@ -1080,13 +1174,17 @@ export function saveLocalCandidatePostersForPoll(
   }
 }
 
-export type CinemaPresetPosterKey = 'possible_love' | 'decision_to_leave' | 'groundhog_day';
+export type CinemaPresetPosterKey =
+  | 'possible_love'
+  | 'decision_to_leave'
+  | 'groundhog_day'
+  | 'silver_linings';
 
 const cinemaPresetPosterCache = new Map<CinemaPresetPosterKey, string>();
 
 /**
  * Generates crisp, atmospheric 320x480 (2:3) procedural movie poster artwork Data URLs
- * for the 3 featured cinema club candidates before real poster images are uploaded.
+ * for the 4 featured cinema club candidates before real poster images are uploaded.
  */
 export function getCinemaPresetPosterDataUrl(key: CinemaPresetPosterKey): string {
   if (typeof document === 'undefined') return '';
@@ -1384,184 +1482,312 @@ export function getCinemaPresetPosterDataUrl(key: CinemaPresetPosterKey): string
     ctx.fillStyle = 'rgba(203, 213, 225, 0.6)';
     ctx.font = '600 9.5px "Pretendard", "Noto Sans KR", sans-serif';
     ctx.fillText('DECISION TO LEAVE', W / 2, 456);
-  } else {
-    // 3) 사랑의 블랙홀 (1993) — Vintage 06:00 AM flip alarm clock + softly snowing winter town mood
-    const sky = ctx.createLinearGradient(0, 0, 0, H);
-    sky.addColorStop(0, '#12192E');
-    sky.addColorStop(0.45, '#24375C');
-    sky.addColorStop(0.76, '#3D5A80');
-    sky.addColorStop(1, '#141C2E');
-    ctx.fillStyle = sky;
+  } else if (key === 'groundhog_day') {
+    // 3) 사랑의 블랙홀 (1993) — Snowy Punxsutawney winter dawn + iconic 06:00 flip alarm clock & time-loop rings
+    const bg = ctx.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, '#13182E');
+    bg.addColorStop(0.38, '#243258');
+    bg.addColorStop(0.7, '#3D4C73');
+    bg.addColorStop(1, '#121626');
+    ctx.fillStyle = bg;
     ctx.fillRect(0, 0, W, H);
 
-    // Subtle glowing time-loop halo rings around centerpiece clock
-    const loopGlow = ctx.createRadialGradient(W / 2, 198, 25, W / 2, 198, 130);
-    loopGlow.addColorStop(0, 'rgba(253, 224, 71, 0.24)');
-    loopGlow.addColorStop(0.65, 'rgba(147, 197, 253, 0.12)');
-    loopGlow.addColorStop(1, 'rgba(30, 58, 138, 0)');
-    ctx.fillStyle = loopGlow;
+    // Warm golden morning glow behind the flip clock
+    const dawnGlow = ctx.createRadialGradient(W / 2, 182, 12, W / 2, 182, 148);
+    dawnGlow.addColorStop(0, 'rgba(251, 191, 36, 0.42)');
+    dawnGlow.addColorStop(0.55, 'rgba(245, 158, 11, 0.14)');
+    dawnGlow.addColorStop(1, 'rgba(30, 41, 59, 0)');
+    ctx.fillStyle = dawnGlow;
     ctx.fillRect(0, 0, W, H);
 
-    ctx.save();
-    ctx.strokeStyle = 'rgba(253, 230, 138, 0.32)';
-    ctx.lineWidth = 1.6;
-    ctx.setLineDash([5, 5]);
+    // Concentric dashed time-loop clock rings
+    [98, 122, 144].forEach((radius, idx) => {
+      ctx.save();
+      ctx.strokeStyle = `rgba(253, 224, 71, ${0.34 - idx * 0.08})`;
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([5, 6]);
+      ctx.beginPath();
+      ctx.arc(W / 2, 178, radius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    });
+
+    // Retro wood-grain bedside flip clock displaying '06:00'
+    const clkW = 156;
+    const clkH = 74;
+    const clkX = (W - clkW) / 2;
+    const clkY = 141;
+
+    ctx.fillStyle = '#5C341D';
+    ctx.strokeStyle = '#F59E0B';
+    ctx.lineWidth = 2.4;
     ctx.beginPath();
-    ctx.arc(W / 2, 198, 106, 0, Math.PI * 2);
+    ctx.roundRect(clkX, clkY, clkW, clkH, 12);
+    ctx.fill();
     ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.strokeStyle = 'rgba(191, 219, 254, 0.22)';
+
+    ctx.fillStyle = '#111827';
+    ctx.beginPath();
+    ctx.roundRect(clkX + 10, clkY + 10, clkW - 20, clkH - 20, 7);
+    ctx.fill();
+
+    // Flip split line
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
     ctx.lineWidth = 1.2;
     ctx.beginPath();
-    ctx.arc(W / 2, 198, 120, -Math.PI * 0.8, Math.PI * 0.65);
+    ctx.moveTo(clkX + 12, clkY + clkH / 2);
+    ctx.lineTo(clkX + clkW - 12, clkY + clkH / 2);
     ctx.stroke();
-    ctx.restore();
 
-    // Deterministic gentle snowflakes across winter dawn sky
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
-    for (let i = 0; i < 48; i++) {
-      const sx = ((i * 67 + 23) % (W - 32)) + 16;
-      const sy = ((i * 89 + 19) % 325) + 18;
-      const sr = (i % 3) * 0.85 + 1.1;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#FBBF24';
+    ctx.font = '900 34px "JetBrains Mono", monospace';
+    ctx.fillText('06:00', W / 2, clkY + clkH / 2 + 1);
+    ctx.textBaseline = 'alphabetic';
+
+    // Falling snowflakes across winter sky
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+    for (let i = 0; i < 28; i++) {
+      const sx = 18 + ((i * 47) % (W - 36));
+      const sy = 58 + ((i * 61) % 245);
+      const sr = 1.3 + (i % 3) * 0.8;
       ctx.beginPath();
       ctx.arc(sx, sy, sr, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // Vintage Walnut & Brass Flip Alarm Clock reading "06:00"
-    const clkW = 176;
-    const clkH = 92;
-    const clkX = (W - clkW) / 2;
-    const clkY = 152;
-
-    // Top snooze button
-    ctx.fillStyle = '#D97706';
+    // Cozy snowy small-town street & warm lit windows at lower horizon
+    ctx.fillStyle = '#E2E8F0';
     ctx.beginPath();
-    ctx.roundRect(W / 2 - 22, clkY - 8, 44, 9, [4, 4, 0, 0]);
+    ctx.moveTo(0, 326);
+    ctx.quadraticCurveTo(W * 0.5, 304, W, 328);
+    ctx.lineTo(W, 380);
+    ctx.lineTo(0, 380);
+    ctx.closePath();
     ctx.fill();
 
-    // Outer wood-grain casing
-    ctx.fillStyle = '#78350F';
-    ctx.strokeStyle = '#F59E0B';
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.roundRect(clkX, clkY, clkW, clkH, 14);
-    ctx.fill();
-    ctx.stroke();
-
-    // Inner dark bezel
-    ctx.fillStyle = '#111827';
-    ctx.beginPath();
-    ctx.roundRect(clkX + 10, clkY + 10, clkW - 20, clkH - 20, 8);
-    ctx.fill();
-
-    // Left & right flip cards ("06" and "00")
-    const drawFlipCard = (fx: number, fy: number, fw: number, fh: number, digits: string) => {
-      ctx.fillStyle = '#1F2937';
-      ctx.strokeStyle = '#374151';
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.roundRect(fx, fy, fw, fh, 6);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle = '#FEF3C7';
-      ctx.font = '900 34px monospace';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(digits, fx + fw / 2, fy + fh / 2 + 1);
-
-      // Horizontal flip split line across digits
-      ctx.strokeStyle = '#0F172A';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(fx + 2, fy + fh / 2);
-      ctx.lineTo(fx + fw - 2, fy + fh / 2);
-      ctx.stroke();
-    };
-
-    drawFlipCard(clkX + 20, clkY + 18, 60, 56, '06');
-    drawFlipCard(clkX + 96, clkY + 18, 60, 56, '00');
-
-    // Colon dots & "AM" label
-    ctx.fillStyle = '#FBBF24';
-    ctx.beginPath();
-    ctx.arc(W / 2, clkY + 39, 2.6, 0, Math.PI * 2);
-    ctx.arc(W / 2, clkY + 53, 2.6, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = '#FDE68A';
-    ctx.font = '800 8.5px monospace';
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'alphabetic';
-    ctx.fillText('AM', clkX + 24, clkY + 28);
-
-    // Snow-covered small town rooftops & glowing streetlamps above bottom title area
-    const townBaseY = 356;
-    ctx.fillStyle = '#17223B';
     const houses = [
-      { x: 18, w: 46, h: 34 },
-      { x: 70, w: 54, h: 44 },
-      { x: 132, w: 58, h: 38 },
-      { x: 198, w: 50, h: 46 },
-      { x: 254, w: 48, h: 34 },
+      { x: 34, w: 38, h: 36 },
+      { x: 82, w: 44, h: 46 },
+      { x: 138, w: 48, h: 54 },
+      { x: 196, w: 42, h: 42 },
+      { x: 246, w: 38, h: 34 },
     ];
     houses.forEach((hs) => {
-      ctx.fillStyle = '#162038';
-      ctx.fillRect(hs.x, townBaseY - hs.h + 14, hs.w, hs.h);
+      const baseY = 322;
+      ctx.fillStyle = '#1E293B';
+      ctx.fillRect(hs.x, baseY - hs.h, hs.w, hs.h);
       // Snowy pitched roof
-      ctx.fillStyle = '#E2E8F0';
+      ctx.fillStyle = '#F8FAFC';
       ctx.beginPath();
-      ctx.moveTo(hs.x - 4, townBaseY - hs.h + 15);
-      ctx.lineTo(hs.x + hs.w / 2, townBaseY - hs.h);
-      ctx.lineTo(hs.x + hs.w + 4, townBaseY - hs.h + 15);
+      ctx.moveTo(hs.x - 4, baseY - hs.h);
+      ctx.lineTo(hs.x + hs.w / 2, baseY - hs.h - 14);
+      ctx.lineTo(hs.x + hs.w + 4, baseY - hs.h);
       ctx.closePath();
       ctx.fill();
-      // Warm lit window
-      ctx.fillStyle = '#FCD34D';
-      ctx.fillRect(hs.x + hs.w * 0.28, townBaseY - hs.h + 22, 7, 9);
-      ctx.fillRect(hs.x + hs.w * 0.58, townBaseY - hs.h + 22, 7, 9);
+      // Warm glowing windows
+      ctx.fillStyle = '#FDE047';
+      ctx.fillRect(hs.x + 8, baseY - hs.h + 10, 8, 9);
+      ctx.fillRect(hs.x + hs.w - 16, baseY - hs.h + 10, 8, 9);
     });
 
-    // Snowy ground drift
-    ctx.fillStyle = '#CBD5E1';
-    ctx.beginPath();
-    ctx.ellipse(W / 2, townBaseY + 6, W * 0.58, 12, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Subtle poster border
-    ctx.strokeStyle = 'rgba(253, 224, 71, 0.42)';
+    // Gold inner frame
+    ctx.strokeStyle = 'rgba(245, 196, 81, 0.48)';
     ctx.lineWidth = 1.4;
     ctx.strokeRect(14, 14, W - 28, H - 28);
 
     // Top Header
     ctx.textAlign = 'center';
-    ctx.fillStyle = 'rgba(254, 240, 138, 0.88)';
+    ctx.fillStyle = '#FDE68A';
     ctx.font = '700 10px "Pretendard", "Noto Sans KR", sans-serif';
-    ctx.fillText('HAROLD RAMIS CLASSIC · EVERY DAY IS FEB 2ND', W / 2, 42);
+    ctx.fillText('HAROLD RAMIS TIMELESS CLASSIC', W / 2, 42);
     ctx.fillStyle = 'rgba(241, 245, 249, 0.78)';
     ctx.font = '500 10.5px "Pretendard", "Noto Sans KR", sans-serif';
     ctx.fillText('빌 머레이 · 앤디 맥도웰', W / 2, 60);
 
     // Bottom Scrim & Title
-    const botScrim = ctx.createLinearGradient(0, 352, 0, H);
-    botScrim.addColorStop(0, 'rgba(15, 23, 42, 0.65)');
-    botScrim.addColorStop(0.28, 'rgba(15, 23, 42, 0.96)');
-    botScrim.addColorStop(1, '#0B1120');
+    const botScrim = ctx.createLinearGradient(0, 336, 0, H);
+    botScrim.addColorStop(0, 'rgba(18, 22, 38, 0.2)');
+    botScrim.addColorStop(0.28, 'rgba(18, 22, 38, 0.94)');
+    botScrim.addColorStop(1, '#0F1322');
     ctx.fillStyle = botScrim;
-    ctx.fillRect(15, 352, W - 30, H - 367);
+    ctx.fillRect(15, 336, W - 30, H - 351);
 
     ctx.fillStyle = '#FFFBEB';
-    ctx.font = '900 32px "Pretendard", "Noto Sans KR", serif';
-    ctx.fillText('사랑의 블랙홀', W / 2, 410);
+    ctx.font = '900 31px "Pretendard", "Noto Sans KR", serif';
+    ctx.fillText('사랑의 블랙홀', W / 2, 409);
 
-    ctx.fillStyle = '#FDE047';
+    ctx.fillStyle = '#FBBF24';
     ctx.font = '700 12px "Pretendard", "Noto Sans KR", sans-serif';
     ctx.fillText('로맨틱 코미디 · 타임루프 (1993)', W / 2, 437);
 
     ctx.fillStyle = 'rgba(203, 213, 225, 0.65)';
     ctx.font = '600 9.5px "Pretendard", "Noto Sans KR", sans-serif';
     ctx.fillText('GROUNDHOG DAY', W / 2, 456);
+  } else {
+    // 4) 실버라이닝 플레이북 (2012) — Silver-lined twilight storm clouds + warm ballroom spotlight dance silhouettes
+    const sky = ctx.createLinearGradient(0, 0, 0, H);
+    sky.addColorStop(0, '#141229');
+    sky.addColorStop(0.32, '#2A1D54');
+    sky.addColorStop(0.62, '#4C2E85');
+    sky.addColorStop(0.82, '#1B1530');
+    sky.addColorStop(1, '#0F0D1A');
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, W, H);
+
+    // Radiant silver-gold rays breaking through parted clouds ("Every cloud has a silver lining")
+    const silverBreak = ctx.createRadialGradient(W * 0.5, 134, 8, W * 0.5, 146, 152);
+    silverBreak.addColorStop(0, 'rgba(255, 251, 235, 0.92)');
+    silverBreak.addColorStop(0.28, 'rgba(253, 230, 138, 0.45)');
+    silverBreak.addColorStop(0.62, 'rgba(196, 181, 253, 0.22)');
+    silverBreak.addColorStop(1, 'rgba(124, 58, 237, 0)');
+    ctx.fillStyle = silverBreak;
+    ctx.fillRect(0, 0, W, H);
+
+    // Soft angled spotlight beams from the silver cloud break onto the dance floor
+    ctx.save();
+    const beamGrad = ctx.createLinearGradient(W / 2, 130, W / 2, 355);
+    beamGrad.addColorStop(0, 'rgba(254, 243, 199, 0.36)');
+    beamGrad.addColorStop(0.7, 'rgba(216, 180, 254, 0.14)');
+    beamGrad.addColorStop(1, 'rgba(216, 180, 254, 0)');
+    ctx.fillStyle = beamGrad;
+    ctx.beginPath();
+    ctx.moveTo(W / 2 - 22, 132);
+    ctx.lineTo(W / 2 + 22, 132);
+    ctx.lineTo(W / 2 + 96, 354);
+    ctx.lineTo(W / 2 - 96, 354);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    // Dramatic dark indigo clouds with glowing silver-gold edges
+    const drawSilverLinedCloud = (cx0: number, cy0: number, rx: number, ry: number) => {
+      ctx.save();
+      ctx.fillStyle = '#1E1B3A';
+      ctx.strokeStyle = 'rgba(254, 249, 195, 0.78)';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.ellipse(cx0, cy0, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    };
+    drawSilverLinedCloud(74, 128, 66, 26);
+    drawSilverLinedCloud(248, 128, 68, 26);
+    drawSilverLinedCloud(42, 152, 54, 22);
+    drawSilverLinedCloud(278, 152, 54, 22);
+
+    // Warm bokeh stage lights in background
+    const bokehColors = [
+      'rgba(253, 224, 71, 0.32)',
+      'rgba(216, 180, 254, 0.28)',
+      'rgba(244, 114, 182, 0.24)',
+    ];
+    for (let i = 0; i < 14; i++) {
+      const bx = 28 + ((i * 59) % (W - 56));
+      const by = 188 + ((i * 37) % 110);
+      const br = 4 + (i % 4) * 2.5;
+      ctx.fillStyle = bokehColors[i % bokehColors.length];
+      ctx.beginPath();
+      ctx.arc(bx, by, br, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Polished ballroom stage floor reflection
+    const stageY = 338;
+    const floorGlow = ctx.createRadialGradient(W / 2, stageY, 8, W / 2, stageY, 92);
+    floorGlow.addColorStop(0, 'rgba(254, 240, 138, 0.42)');
+    floorGlow.addColorStop(1, 'rgba(124, 58, 237, 0)');
+    ctx.fillStyle = floorGlow;
+    ctx.beginPath();
+    ctx.ellipse(W / 2, stageY, 94, 15, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Two expressive dance contest partner silhouettes in mid-spin lift pose
+    ctx.save();
+    ctx.fillStyle = '#120E24';
+    ctx.strokeStyle = '#120E24';
+    ctx.lineCap = 'round';
+
+    // Left partner (Pat)
+    ctx.beginPath();
+    ctx.arc(143, stageY - 72, 6.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.roundRect(136, stageY - 64, 15, 34, 4);
+    ctx.fill();
+    ctx.lineWidth = 4.8;
+    ctx.beginPath();
+    ctx.moveTo(140, stageY - 31);
+    ctx.lineTo(132, stageY);
+    ctx.moveTo(147, stageY - 31);
+    ctx.lineTo(153, stageY);
+    // Raised dance arm holding partner's hand
+    ctx.lineWidth = 3.8;
+    ctx.moveTo(148, stageY - 58);
+    ctx.lineTo(162, stageY - 82);
+    ctx.stroke();
+
+    // Right partner (Tiffany) in flowing dance dress
+    ctx.beginPath();
+    ctx.arc(178, stageY - 67, 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(172, stageY - 59);
+    ctx.lineTo(184, stageY - 59);
+    ctx.lineTo(194, stageY - 24);
+    ctx.lineTo(165, stageY - 24);
+    ctx.closePath();
+    ctx.fill();
+    ctx.lineWidth = 4.2;
+    ctx.beginPath();
+    ctx.moveTo(175, stageY - 25);
+    ctx.lineTo(170, stageY);
+    ctx.moveTo(182, stageY - 25);
+    ctx.lineTo(191, stageY - 4);
+    // Graceful raised dance arm meeting at x=162, y=stageY-82
+    ctx.lineWidth = 3.5;
+    ctx.moveTo(174, stageY - 56);
+    ctx.lineTo(162, stageY - 82);
+    ctx.moveTo(183, stageY - 55);
+    ctx.lineTo(198, stageY - 68);
+    ctx.stroke();
+    ctx.restore();
+
+    // Subtle poster frame border
+    ctx.strokeStyle = 'rgba(216, 180, 254, 0.48)';
+    ctx.lineWidth = 1.4;
+    ctx.strokeRect(14, 14, W - 28, H - 28);
+
+    // Top Award & Cast Header
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(233, 213, 255, 0.9)';
+    ctx.font = '700 9.8px "Pretendard", "Noto Sans KR", sans-serif';
+    ctx.fillText('ACADEMY AWARD WINNER · DAVID O. RUSSELL', W / 2, 42);
+    ctx.fillStyle = 'rgba(248, 250, 252, 0.8)';
+    ctx.font = '500 10.5px "Pretendard", "Noto Sans KR", sans-serif';
+    ctx.fillText('브래들리 쿠퍼 · 제니퍼 로렌스', W / 2, 60);
+
+    // Bottom Scrim & Title
+    const botScrim = ctx.createLinearGradient(0, 346, 0, H);
+    botScrim.addColorStop(0, 'rgba(15, 13, 26, 0.3)');
+    botScrim.addColorStop(0.3, 'rgba(15, 13, 26, 0.95)');
+    botScrim.addColorStop(1, '#0B0914');
+    ctx.fillStyle = botScrim;
+    ctx.fillRect(15, 346, W - 30, H - 361);
+
+    ctx.fillStyle = '#FFFBEB';
+    ctx.font = '900 26px "Pretendard", "Noto Sans KR", serif';
+    ctx.fillText('실버라이닝 플레이북', W / 2, 408);
+
+    ctx.fillStyle = '#D8B4FE';
+    ctx.font = '700 11.5px "Pretendard", "Noto Sans KR", sans-serif';
+    ctx.fillText('데이비드 O. 러셀 감독 · 로맨스 드라마 (2012)', W / 2, 435);
+
+    ctx.fillStyle = 'rgba(203, 213, 225, 0.65)';
+    ctx.font = '600 9.5px "Pretendard", "Noto Sans KR", sans-serif';
+    ctx.fillText('SILVER LININGS PLAYBOOK', W / 2, 455);
   }
 
   const dataUrl = canvas.toDataURL('image/jpeg', 0.88);

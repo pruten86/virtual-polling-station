@@ -134,7 +134,11 @@ export const BallotPaperModal: React.FC<BallotPaperModalProps> = ({
     <div className="fixed inset-0 z-50 flex items-center justify-center p-1.5 sm:p-3 bg-slate-950/85 backdrop-blur-md">
       <div
         className={`relative w-full max-h-[90dvh] flex flex-col transition-all duration-700 ease-in-out ${
-          isPhotoPoll ? 'max-w-xl sm:max-w-2xl' : 'max-w-xl sm:max-w-2xl'
+          isCinemaPoll
+            ? 'max-w-xl sm:max-w-4xl'
+            : isPhotoPoll
+            ? 'max-w-xl sm:max-w-2xl'
+            : 'max-w-xl sm:max-w-2xl'
         } ${
           isFolding
             ? 'scale-75 -rotate-6 opacity-0 translate-y-12'
@@ -198,15 +202,17 @@ export const BallotPaperModal: React.FC<BallotPaperModalProps> = ({
           </div>
 
           {isCinemaPoll ? (
-            /* Cinema Movie Brochure + Official Korean Ballot 1-Column Scrollable Layout (2:3 Vertical Poster + Uncut Full Synopsis + Crimson '卜' Stamp Box) */
+            /* Cinema Movie Brochure + Official Korean Ballot Responsive Grid (PC/Tablet 2-col x 2-row, Mobile 1-col; 2:3 Vertical Poster + Uncut Full Synopsis + Crimson '卜' Stamp Box) */
             <div className="relative flex flex-col flex-1 min-h-0 border-2 border-slate-900 bg-[#f9f6ef] shadow-sm mb-2 sm:mb-2.5 rounded-sm">
-              <div className="shrink-0 flex items-center justify-between px-3 py-1.5 bg-[#1b1f30] border-b-2 border-slate-900 text-[10.5px] sm:text-xs font-bold text-amber-200">
-                <span>🎬 시네마 상영 후보작 투표용지 · {candidates.length}편</span>
-                <span className="text-amber-100/90">포스터 확대 · 줄거리 확인 후 기표(卜)</span>
+              <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-1.5 bg-[#1b1f30] border-b-2 border-slate-900 text-[10.5px] sm:text-xs font-bold text-amber-200">
+                <span className="truncate">🎬 시네마 특별 상영작 선정 투표용지</span>
+                <span className="text-amber-100/90 whitespace-nowrap shrink-0">
+                  후보 {candidates.length}편 · 포스터 클릭 확대
+                </span>
               </div>
 
               <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-2.5 sm:p-3 pr-1.5 sm:pr-2.5">
-                <div className="grid grid-cols-1 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-stretch">
                   {candidates.map((candidate, idx) => {
                     const isSelected = selectedCandidateId === candidate.id;
                     const candidateColor = getCandidateColor(candidate, idx);
@@ -219,7 +225,7 @@ export const BallotPaperModal: React.FC<BallotPaperModalProps> = ({
                       <div
                         key={candidate.id}
                         onClick={(e) => handleSelectCandidate(candidate.id, e)}
-                        className={`relative h-auto flex items-start sm:items-center gap-3 sm:gap-3.5 p-3 sm:p-3.5 rounded-xl border-2 bg-white transition-all cursor-pointer group ${
+                        className={`relative h-full flex items-start gap-2.5 sm:gap-3 p-3 rounded-xl border-2 bg-white transition-all cursor-pointer group ${
                           isSelected
                             ? 'shadow-md'
                             : 'border-slate-300 hover:border-slate-500 hover:shadow-sm'

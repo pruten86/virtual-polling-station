@@ -242,6 +242,9 @@ export function resolveFeaturedCinemaDefaultPoster(
   if (id === 'poll-cinema-tolerance-c3' || t.includes('사랑의 블랙홀') || symbolNumber === 3) {
     return getCinemaPresetPosterDataUrl('groundhog_day') || undefined;
   }
+  if (id === 'poll-cinema-tolerance-c4' || t.includes('실버라이닝') || symbolNumber === 4) {
+    return getCinemaPresetPosterDataUrl('silver_linings') || undefined;
+  }
   return undefined;
 }
 
@@ -251,7 +254,7 @@ export function buildDefaultFeaturedCinemaPoll(): PollStation {
     title: '[인문스테디-똘레랑스] 번개 영화모임 상영작 투표',
     theme: 'cinema',
     description:
-      "모임과 뒤풀이에서 언급된 작품 중 이번 영화 번개에서 함께 보고 이야기 나누고 싶은 영화에 소중한 한 표('卜')를 찍어주세요!",
+      "모임과 뒤풀이에서 추천된 영화 4편 중 이번 번개에서 함께 보고 이야기 나누고 싶은 작품에 소중한 한 표('卜')를 찍어주세요!",
     category: 'public',
     adminPin: FEATURED_CINEMA_DEFAULT_ADMIN_PIN,
     maxVoters: 100,
@@ -269,8 +272,8 @@ export function buildDefaultFeaturedCinemaPoll(): PollStation {
         title: '가능한 사랑 (2026)',
         subtitle:
           '해고 노동자 부부가 다큐멘터리 촬영에 응하며 감독 부부와 얽히는 이야기. 서로 다른 삶의 조건 속에서 이해와 사랑이 과연 가능한지 묻는 신작 (전도연·설경구·조인성·조여정)',
-        badgeColor: 'amber',
-        accentBg: '#d97706',
+        badgeColor: 'blue',
+        accentBg: '#0284C7',
         description:
           '해고 노동자 부부가 다큐멘터리 촬영에 응하며 감독 부부와 얽히는 이야기. 서로 다른 삶의 조건 속에서 이해와 사랑이 과연 가능한지 묻는 신작 (전도연·설경구·조인성·조여정)',
         votes: 0,
@@ -282,11 +285,11 @@ export function buildDefaultFeaturedCinemaPoll(): PollStation {
         party: '박찬욱 감독 · 미스터리 멜로',
         title: '헤어질 결심 (2022)',
         subtitle:
-          '산 정상 추락 변사 사건을 맡은 형사 해준(박해일)이 사망자의 아내 서래(탕웨이)를 만나 의심과 관심을 동시에 품게 되는 서스펜스 멜로. 여운 짙은 대사로 감상 후 대화 나누기 좋은 작품',
-        badgeColor: 'blue',
-        accentBg: '#0284c7',
+          '산 정상 추락 변사 사건을 맡은 형사 해준(박해일)이 사망자의 아내 서래(탕웨이)를 만나 의심과 관심을 동시에 품게 되는 여운 짙은 서스펜스 멜로',
+        badgeColor: 'teal',
+        accentBg: '#0F766E',
         description:
-          '산 정상 추락 변사 사건을 맡은 형사 해준(박해일)이 사망자의 아내 서래(탕웨이)를 만나 의심과 관심을 동시에 품게 되는 서스펜스 멜로. 여운 짙은 대사로 감상 후 대화 나누기 좋은 작품',
+          '산 정상 추락 변사 사건을 맡은 형사 해준(박해일)이 사망자의 아내 서래(탕웨이)를 만나 의심과 관심을 동시에 품게 되는 여운 짙은 서스펜스 멜로',
         votes: 0,
         imageUrl: resolveFeaturedCinemaDefaultPoster('poll-cinema-tolerance-c2', '헤어질 결심 (2022)', 2),
       },
@@ -297,12 +300,30 @@ export function buildDefaultFeaturedCinemaPoll(): PollStation {
         title: '사랑의 블랙홀 (1993)',
         subtitle:
           '자고 일어나면 매일 똑같은 날, 똑같은 장소에서 눈을 뜨는 기상캐스터가 반복되는 하루 속에서 삶의 태도와 진정한 사랑을 깨달아가는 유쾌하고 철학적인 명작 (빌 머레이·앤디 맥도웰)',
-        badgeColor: 'purple',
-        accentBg: '#7c3aed',
+        badgeColor: 'amber',
+        accentBg: '#D97706',
         description:
           '자고 일어나면 매일 똑같은 날, 똑같은 장소에서 눈을 뜨는 기상캐스터가 반복되는 하루 속에서 삶의 태도와 진정한 사랑을 깨달아가는 유쾌하고 철학적인 명작 (빌 머레이·앤디 맥도웰)',
         votes: 0,
         imageUrl: resolveFeaturedCinemaDefaultPoster('poll-cinema-tolerance-c3', '사랑의 블랙홀 (1993)', 3),
+      },
+      {
+        id: 'poll-cinema-tolerance-c4',
+        symbolNumber: 4,
+        party: '데이비드 O. 러셀 감독 · 로맨스 드라마',
+        title: '실버라이닝 플레이북 (2012)',
+        subtitle:
+          '아내의 외도로 모든 걸 잃고 감정 조절이 서툰 남자 팻(브래들리 쿠퍼)이 상처 입은 솔직한 여자 티파니(제니퍼 로렌스)와 댄스 대회에 도전하며 먹구름 뒤 희망을 찾아가는 이야기',
+        badgeColor: 'purple',
+        accentBg: '#7C3AED',
+        description:
+          '아내의 외도로 모든 걸 잃고 감정 조절이 서툰 남자 팻(브래들리 쿠퍼)이 상처 입은 솔직한 여자 티파니(제니퍼 로렌스)와 댄스 대회에 도전하며 먹구름 뒤 희망을 찾아가는 이야기',
+        votes: 0,
+        imageUrl: resolveFeaturedCinemaDefaultPoster(
+          'poll-cinema-tolerance-c4',
+          '실버라이닝 플레이북 (2012)',
+          4
+        ),
       },
     ],
   };

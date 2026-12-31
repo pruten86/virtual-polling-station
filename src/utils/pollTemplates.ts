@@ -3,7 +3,7 @@ import { CinemaPresetPosterKey, getCinemaPresetPosterDataUrl } from './candidate
 
 export type ClassicPollTemplateId = 'food' | 'schedule' | 'hobby' | 'balance' | 'leader';
 export type CinemaPollTemplateId =
-  | 'cinema_today_3'
+  | 'cinema_club_4'
   | 'cinema_friday'
   | 'cinema_cinetalk'
   | 'cinema_masterpiece'
@@ -15,6 +15,8 @@ export interface PollTemplateChoice {
   title: string;
   party: string;
   subtitle: string;
+  accentBg?: string;
+  badgeColor?: string;
   posterPresetKey?: CinemaPresetPosterKey;
 }
 
@@ -37,26 +39,30 @@ export const CINEMA_TAG_SUGGESTIONS: string[] = [
 ];
 
 export const FEATURED_TOLERANCE_CINEMA_TEMPLATE: PollTemplatePreset = {
-  id: 'cinema_today_3',
-  badge: '🌟',
-  label: '오늘 번개 영화 3편',
+  id: 'cinema_club_4',
+  badge: '🍿',
+  label: '이번 영화모임 4편',
   theme: 'cinema',
   pollTitle: '[인문스테디-똘레랑스] 번개 영화모임 상영작 투표',
   pollDescription:
-    "모임과 뒤풀이에서 언급된 작품 중 이번 영화 번개에서 함께 보고 이야기 나누고 싶은 영화에 소중한 한 표('卜')를 찍어주세요!",
+    "모임과 뒤풀이에서 추천된 영화 4편 중 이번 번개에서 함께 보고 이야기 나누고 싶은 작품에 소중한 한 표('卜')를 찍어주세요!",
   choices: [
     {
       title: '가능한 사랑 (2026)',
       party: '이창동 감독 · 드라마',
       subtitle:
         '해고 노동자 부부가 다큐멘터리 촬영에 응하며 감독 부부와 얽히는 이야기. 서로 다른 삶의 조건 속에서 이해와 사랑이 과연 가능한지 묻는 신작 (전도연·설경구·조인성·조여정)',
+      accentBg: '#0284C7',
+      badgeColor: 'blue',
       posterPresetKey: 'possible_love',
     },
     {
       title: '헤어질 결심 (2022)',
       party: '박찬욱 감독 · 미스터리 멜로',
       subtitle:
-        '산 정상 추락 변사 사건을 맡은 형사 해준(박해일)이 사망자의 아내 서래(탕웨이)를 만나 의심과 관심을 동시에 품게 되는 서스펜스 멜로. 여운 짙은 대사로 감상 후 대화 나누기 좋은 작품',
+        '산 정상 추락 변사 사건을 맡은 형사 해준(박해일)이 사망자의 아내 서래(탕웨이)를 만나 의심과 관심을 동시에 품게 되는 여운 짙은 서스펜스 멜로',
+      accentBg: '#0F766E',
+      badgeColor: 'teal',
       posterPresetKey: 'decision_to_leave',
     },
     {
@@ -64,7 +70,18 @@ export const FEATURED_TOLERANCE_CINEMA_TEMPLATE: PollTemplatePreset = {
       party: '로맨틱 코미디 · 타임루프',
       subtitle:
         '자고 일어나면 매일 똑같은 날, 똑같은 장소에서 눈을 뜨는 기상캐스터가 반복되는 하루 속에서 삶의 태도와 진정한 사랑을 깨달아가는 유쾌하고 철학적인 명작 (빌 머레이·앤디 맥도웰)',
+      accentBg: '#D97706',
+      badgeColor: 'amber',
       posterPresetKey: 'groundhog_day',
+    },
+    {
+      title: '실버라이닝 플레이북 (2012)',
+      party: '데이비드 O. 러셀 감독 · 로맨스 드라마',
+      subtitle:
+        '아내의 외도로 모든 걸 잃고 감정 조절이 서툰 남자 팻(브래들리 쿠퍼)이 상처 입은 솔직한 여자 티파니(제니퍼 로렌스)와 댄스 대회에 도전하며 먹구름 뒤 희망을 찾아가는 이야기',
+      accentBg: '#7C3AED',
+      badgeColor: 'purple',
+      posterPresetKey: 'silver_linings',
     },
   ],
 };
@@ -592,7 +609,7 @@ const TEMPLATE_FALLBACK_POOLS: Record<
       '약속한 일은 반드시 해내는 믿음직한 우리의 대표 후보',
     ],
   },
-  cinema_today_3: {
+  cinema_club_4: {
     parties: CINEMA_TAG_SUGGESTIONS,
     slogans: CINEMA_VIEWING_POINTS,
   },
@@ -701,7 +718,7 @@ export function generateSmartPartyAndSlogan(
     const cinemaPool =
       templateId && templateId.startsWith('cinema_')
         ? TEMPLATE_FALLBACK_POOLS[templateId]
-        : TEMPLATE_FALLBACK_POOLS.cinema_today_3;
+        : TEMPLATE_FALLBACK_POOLS.cinema_club_4;
     const tag = CINEMA_TAG_SUGGESTIONS[(candidateIndex + variation) % CINEMA_TAG_SUGGESTIONS.length];
     const point = cinemaPool.slogans[(candidateIndex + variation) % cinemaPool.slogans.length];
     const cleanMovie = title.trim();

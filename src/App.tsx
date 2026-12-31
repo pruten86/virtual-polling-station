@@ -65,10 +65,12 @@ import {
   GuestbookMessage,
   resetMyVote,
   clearLocalVoteCache,
+  RealtimeOptionUpdatePayload,
 } from './lib/voteverseBackend';
 
 import { AvatarSelectModal } from './components/AvatarSelectModal';
 import { PollAvatarEntryModal } from './components/PollAvatarEntryModal';
+import { EditCandidatesModal } from './components/EditCandidatesModal';
 import { SignatureModal } from './components/SignatureModal';
 import { BallotPaperModal } from './components/BallotPaperModal';
 import { ResultsModal } from './components/ResultsModal';
@@ -374,6 +376,7 @@ export default function App() {
   const [isCertificateOpen, setIsCertificateOpen] = useState<boolean>(false);
   const [isExitModalOpen, setIsExitModalOpen] = useState<boolean>(false);
   const [isChangingAvatar, setIsChangingAvatar] = useState<boolean>(false);
+  const [isEditCandidatesOpen, setIsEditCandidatesOpen] = useState<boolean>(false);
   const [lobbyResultsPoll, setLobbyResultsPoll] = useState<{
     poll: PollStation;
     openOfficialDocs?: boolean;
@@ -482,6 +485,7 @@ export default function App() {
     const allowed =
       isActiveInRoom &&
       !isChangingAvatar &&
+      !isEditCandidatesOpen &&
       !isSignatureOpen &&
       !isBallotPaperOpen &&
       !isResultsOpen &&
@@ -495,6 +499,7 @@ export default function App() {
   }, [
     isActiveInRoom,
     isChangingAvatar,
+    isEditCandidatesOpen,
     isSignatureOpen,
     isBallotPaperOpen,
     isResultsOpen,
@@ -713,9 +718,36 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, []);
 
-  // Global Realtime subscription for all poll_options & poll close events
+  const mergeRealtimeCandidatePayload = useCallback(
+    (c: Candidate, payload: RealtimeOptionUpdatePayload, isOfficial?: boolean): Candidate => {
+      if (c.id !== payload.optionId) return c;
+      if (isOfficial) {
+        return { ...c, votes: payload.votes };
+      }
+      const nextImg = payload.hasImageField ? payload.imageUrl || undefined : c.imageUrl;
+      return {
+        ...c,
+        votes: payload.votes,
+        ...(payload.symbolNumber ? { symbolNumber: payload.symbolNumber } : {}),
+        ...(payload.party ? { party: payload.party } : {}),
+        ...(payload.title ? { title: payload.title } : {}),
+        ...(payload.subtitle !== undefined
+          ? { subtitle: payload.subtitle, description: payload.subtitle }
+          : {}),
+        ...(payload.badgeColor ? { badgeColor: payload.badgeColor } : {}),
+        ...(payload.accentBg ? { accentBg: payload.accentBg } : {}),
+        ...(payload.hasImageField
+          ? { imageUrl: nextImg, ...(nextImg ? { imageCrop: undefined } : {}) }
+          : {}),
+      };
+    },
+    []
+  );
+
+  // Global Realtime subscription for all poll_options & poll close / candidate update events
   useEffect(() => {
-    const unsubscribeAll = subscribeAllPollsRealtime(({ pollId, optionId, votes }) => {
+    const unsubscribeAll = subscribeAllPollsRealtime((payload) => {
+      const { pollId } = payload;
       setAllPolls((prevPolls) =>
         prevPolls.map((p) =>
           p.id !== pollId
@@ -723,47 +755,72 @@ export default function App() {
             : {
                 ...p,
                 candidates: p.candidates.map((c) =>
-                  c.id === optionId ? { ...c, votes } : c
+                  mergeRealtimeCandidatePayload(c, payload, p.isOfficial)
                 ),
               }
         )
       );
 
       if (pollId === currentPollRef.current.id) {
+        const isOfficial = currentPollRef.current.isOfficial;
         setCandidates((prev) => {
-          const next = prev.map((c) => (c.id === optionId ? { ...c, votes } : c));
-          if (currentPollRef.current.isOfficial) {
+          const next = prev.map((c) => mergeRealtimeCandidatePayload(c, payload, isOfficial));
+          if (isOfficial) {
             setOfficialChannelState(buildOfficialChannelState(next, onlineCountRef.current));
           }
           return next;
         });
-        setCurrentPoll((prev) =>
-          prev.id === pollId
-            ? {
-                ...prev,
-                candidates: prev.candidates.map((c) =>
-                  c.id === optionId ? { ...c, votes } : c
-                ),
-              }
-            : prev
-        );
+        setCurrentPoll((prev) => {
+          if (prev.id !== pollId) return prev;
+          const updatedPoll = {
+            ...prev,
+            candidates: prev.candidates.map((c) =>
+              mergeRealtimeCandidatePayload(c, payload, prev.isOfficial)
+            ),
+          };
+          currentPollRef.current = updatedPoll;
+          return updatedPoll;
+        });
       }
     });
 
-    const unsubscribeMeta = subscribePollsMetaRealtime((pollId, expiresAt) => {
-      setAllPolls((prevPolls) =>
-        prevPolls.map((p) => (p.id === pollId ? { ...p, expiresAt } : p))
-      );
-      if (pollId === currentPollRef.current.id) {
-        setCurrentPoll((prev) => (prev.id === pollId ? { ...prev, expiresAt } : prev));
+    const unsubscribeMeta = subscribePollsMetaRealtime(
+      (pollId, expiresAt) => {
+        setAllPolls((prevPolls) =>
+          prevPolls.map((p) => (p.id === pollId ? { ...p, expiresAt } : p))
+        );
+        if (pollId === currentPollRef.current.id) {
+          setCurrentPoll((prev) => {
+            if (prev.id !== pollId) return prev;
+            const next = { ...prev, expiresAt };
+            currentPollRef.current = next;
+            return next;
+          });
+        }
+      },
+      (pollId, updatedCandidates) => {
+        setAllPolls((prevPolls) =>
+          prevPolls.map((p) =>
+            p.id === pollId ? { ...p, candidates: updatedCandidates } : p
+          )
+        );
+        if (pollId === currentPollRef.current.id) {
+          setCandidates(updatedCandidates);
+          setCurrentPoll((prev) => {
+            if (prev.id !== pollId) return prev;
+            const next = { ...prev, candidates: updatedCandidates };
+            currentPollRef.current = next;
+            return next;
+          });
+        }
       }
-    });
+    );
 
     return () => {
       unsubscribeAll();
       unsubscribeMeta();
     };
-  }, []);
+  }, [mergeRealtimeCandidatePayload]);
 
   // Synchronize user vote status for the current poll
   useEffect(() => {
@@ -847,25 +904,27 @@ export default function App() {
     setCandidates(authoritativeCandidates);
     syncTalliesFromDB(activePoll, authoritativeCandidates);
 
-    const unsubscribe = subscribePollRealtime(activePoll.id, ({ optionId, votes }) => {
+    const unsubscribe = subscribePollRealtime(activePoll.id, (payload) => {
       if (currentPollRef.current.id === activePoll.id) {
+        const isOfficial = currentPollRef.current.isOfficial;
         setCandidates((prev) => {
-          const next = prev.map((c) => (c.id === optionId ? { ...c, votes } : c));
-          if (currentPollRef.current.isOfficial) {
+          const next = prev.map((c) => mergeRealtimeCandidatePayload(c, payload, isOfficial));
+          if (isOfficial) {
             setOfficialChannelState(buildOfficialChannelState(next, onlineCountRef.current));
           }
           return next;
         });
-        setCurrentPoll((prev) =>
-          prev.id === activePoll.id
-            ? {
-                ...prev,
-                candidates: prev.candidates.map((c) =>
-                  c.id === optionId ? { ...c, votes } : c
-                ),
-              }
-            : prev
-        );
+        setCurrentPoll((prev) => {
+          if (prev.id !== activePoll.id) return prev;
+          const next = {
+            ...prev,
+            candidates: prev.candidates.map((c) =>
+              mergeRealtimeCandidatePayload(c, payload, prev.isOfficial)
+            ),
+          };
+          currentPollRef.current = next;
+          return next;
+        });
       }
       setAllPolls((prevPolls) =>
         prevPolls.map((p) =>
@@ -874,7 +933,7 @@ export default function App() {
             : {
                 ...p,
                 candidates: p.candidates.map((c) =>
-                  c.id === optionId ? { ...c, votes } : c
+                  mergeRealtimeCandidatePayload(c, payload, p.isOfficial)
                 ),
               }
         )
@@ -884,7 +943,7 @@ export default function App() {
     return () => {
       unsubscribe();
     };
-  }, [currentPoll.id, isInRoom, entryStage, isResultsOpen, syncTalliesFromDB]);
+  }, [currentPoll.id, isInRoom, entryStage, isResultsOpen, syncTalliesFromDB, mergeRealtimeCandidatePayload]);
 
   // Guestbook DB load & Realtime INSERT subscription
   useEffect(() => {
@@ -945,7 +1004,7 @@ export default function App() {
       if (isCinemaTheme) {
         hemiLightRef.current.color.set('#FFEEDB');
         hemiLightRef.current.groundColor.set('#3A2E39');
-        hemiLightRef.current.intensity = 0.78;
+        hemiLightRef.current.intensity = 0.8;
       } else {
         hemiLightRef.current.color.setHex(0xfff7eb);
         hemiLightRef.current.groundColor.setHex(0xe8d5c0);
@@ -1319,6 +1378,9 @@ export default function App() {
   const isCurrentPollClosed =
     !isPollPermanent(currentPoll) && Boolean(currentPoll.expiresAt && currentPoll.expiresAt <= nowTs);
   const canCloseCurrentPoll = isPollOwnerOrAdmin(currentPoll, authUserId);
+  const canEditCurrentPollCandidates =
+    !isProtectedOfficialPoll(currentPoll) &&
+    (isPollOwnerOrAdmin(currentPoll, authUserId) || Boolean(currentPoll.adminPin));
   const currentWinnerSummary = getPollWinnerSummary(candidates);
 
   // Immediately close a poll (strictly restricted to custom poll creator/admin; never official preset polls)
@@ -1662,7 +1724,7 @@ export default function App() {
     const hemiLight = new THREE.HemisphereLight(
       isCinemaThemeRef.current ? 0xffeedb : 0xfff7eb,
       isCinemaThemeRef.current ? 0x3a2e39 : 0xe8d5c0,
-      isCinemaThemeRef.current ? 0.78 : 0.85
+      isCinemaThemeRef.current ? 0.8 : 0.85
     );
     hemiLight.position.set(0, 20, 0);
     scene.add(hemiLight);
@@ -2538,6 +2600,7 @@ export default function App() {
     setIsCertificateOpen(false);
     setIsExitModalOpen(false);
     setIsChangingAvatar(false);
+    setIsEditCandidatesOpen(false);
     setLobbyResultsPoll(null);
     setActiveZoneNear(null);
     isAvatarSpawnedRef.current = false;
@@ -2564,6 +2627,7 @@ export default function App() {
       isCinemaThemeRef.current = nextOutfitTheme === 'cinema';
       outfitThemeRef.current = nextOutfitTheme;
       setIsChangingAvatar(false);
+      setIsEditCandidatesOpen(false);
       setCurrentPoll(normalizedPoll);
       setCandidates(normalizedPoll.candidates);
 
@@ -2959,12 +3023,43 @@ export default function App() {
           onlineCount={onlineCount}
           isRealtimeConnected={isRealtimeConnected}
           onSendEmote={handleSendEmote}
+          canEditCandidates={canEditCurrentPollCandidates}
+          onOpenEditCandidates={() => setIsEditCandidatesOpen(true)}
           onOpenAvatarChange={() => setIsChangingAvatar(true)}
           onCopyInviteLink={() => handleCopyPollInviteLink(currentPoll)}
           onOpenLobby={() => {
             sounds.playClick();
             handleReturnToLobby();
           }}
+        />
+      )}
+
+      {/* 2-A. Lossless Poster & Candidate Editor Modal inside 3D Room (Preserves 100% of existing votes) */}
+      {isActiveInRoom && isEditCandidatesOpen && (
+        <EditCandidatesModal
+          poll={{
+            ...currentPoll,
+            candidates,
+          }}
+          authUserId={authUserId}
+          onSaved={(updatedCandidates) => {
+            const nextPoll: PollStation = {
+              ...currentPoll,
+              candidates: updatedCandidates,
+            };
+            currentPollRef.current = nextPoll;
+            setCandidates(updatedCandidates);
+            setCurrentPoll(nextPoll);
+            setAllPolls((prev) =>
+              prev.map((p) =>
+                p.id === nextPoll.id ? { ...p, candidates: updatedCandidates } : p
+              )
+            );
+            envResultRef.current?.updateElectionPosterWall(nextPoll.title, updatedCandidates);
+            setIsEditCandidatesOpen(false);
+            showToast('🖼️ 포스터 및 후보 정보가 즉시 반영되었습니다! (기존 득표수 100% 유지)');
+          }}
+          onClose={() => setIsEditCandidatesOpen(false)}
         />
       )}
 

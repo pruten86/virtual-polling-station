@@ -518,6 +518,12 @@ export async function ensurePresetPollsSeeded(): Promise<void> {
           }
         }
 
+        const { data: existingFeaturedRow } = await supabase
+          .from('polls')
+          .select('id, title, description')
+          .eq('id', FEATURED_CINEMA_POLL_ID)
+          .maybeSingle();
+
         const { data: existingFeaturedOpts } = await supabase
           .from('poll_options')
           .select('id')
@@ -537,6 +543,56 @@ export async function ensurePresetPollsSeeded(): Promise<void> {
             vote_count: 0,
           }));
           await upsertPollOptionsSafe(featuredOptRows, { ignoreDuplicates: true });
+        } else {
+          // Smoothly upgrade earlier 3-movie seed ('c1..c3') to 4-movie seed ('c1..c4') without touching existing vote_counts or custom posters
+          const existingFeatOptIds = new Set(
+            existingFeaturedOpts.map((o: any) => String(o.id))
+          );
+          const hasDefaultPrefix =
+            existingFeatOptIds.has('poll-cinema-tolerance-c1') &&
+            existingFeatOptIds.has('poll-cinema-tolerance-c2') &&
+            existingFeatOptIds.has('poll-cinema-tolerance-c3');
+
+          if (hasDefaultPrefix && !existingFeatOptIds.has('poll-cinema-tolerance-c4')) {
+            const c4 = defaultFeatured.candidates.find(
+              (c) => c.id === 'poll-cinema-tolerance-c4'
+            );
+            if (c4) {
+              await upsertPollOptionsSafe(
+                [
+                  {
+                    id: c4.id,
+                    poll_id: defaultFeatured.id,
+                    symbol_number: 4,
+                    sort_order: 4,
+                    party: c4.party,
+                    title: c4.title,
+                    subtitle: formatDbOptionSubtitle(c4.party, c4.subtitle, 4),
+                    badge_color: c4.badgeColor,
+                    accent_bg: c4.accentBg,
+                    vote_count: 0,
+                  },
+                ],
+                { ignoreDuplicates: true }
+              );
+            }
+
+            if (
+              existingFeaturedRow &&
+              typeof existingFeaturedRow.description === 'string' &&
+              existingFeaturedRow.description.includes('추천된 영화 3편 중')
+            ) {
+              await supabase
+                .from('polls')
+                .update({
+                  description: encodePollDescriptionWithTheme(
+                    defaultFeatured.description,
+                    defaultFeatured.theme
+                  ),
+                })
+                .eq('id', FEATURED_CINEMA_POLL_ID);
+            }
+          }
         }
       }
     } catch (err) {
@@ -1786,13 +1842,52 @@ export async function castVote(
   }
 }
 
+export interface RealtimeOptionUpdatePayload {
+  optionId: string;
+  votes: number;
+  symbolNumber?: number;
+  party?: string;
+  title?: string;
+  subtitle?: string;
+  badgeColor?: string;
+  accentBg?: string;
+  imageUrl?: string | null;
+  hasImageField?: boolean;
+}
+
+function parseRealtimeOptionRow(row: any): RealtimeOptionUpdatePayload {
+  const symbolNumber = Number(row.symbol_number ?? row.sort_order ?? row.symbolNumber) || undefined;
+  const hasPartyOrSubtitle = row.party !== undefined || row.subtitle !== undefined;
+  const parsedText = hasPartyOrSubtitle
+    ? parseOptionPartyAndSubtitle(row.party, row.subtitle, symbolNumber || 1)
+    : undefined;
+  const hasImageField = 'image_url' in row || 'imageUrl' in row;
+  const rawImg = row.image_url !== undefined ? row.image_url : row.imageUrl;
+  const imageUrl =
+    typeof rawImg === 'string' && rawImg.trim() ? rawImg.trim() : rawImg === null ? null : undefined;
+
+  return {
+    optionId: String(row.id),
+    votes: Number(row.vote_count !== undefined ? row.vote_count : row.votes) || 0,
+    ...(symbolNumber ? { symbolNumber } : {}),
+    ...(parsedText ? { party: parsedText.party, subtitle: parsedText.subtitle } : {}),
+    ...(typeof row.title === 'string' && row.title.trim() ? { title: row.title } : {}),
+    ...(typeof row.badge_color === 'string' && row.badge_color
+      ? { badgeColor: row.badge_color }
+      : {}),
+    ...(typeof row.accent_bg === 'string' && row.accent_bg ? { accentBg: row.accent_bg } : {}),
+    hasImageField,
+    imageUrl,
+  };
+}
+
 /**
  * Standard subscribePollRealtime helper:
  * Subscribes strictly to Supabase DB postgres_changes on poll_options (no broadcast +1)
  */
 export function subscribePollRealtime(
   pollId: string,
-  onUpdate: (data: { optionId: string; votes: number }) => void
+  onUpdate: (data: RealtimeOptionUpdatePayload) => void
 ): () => void {
   if (!isSupabaseConfigured || !supabase) {
     return () => {};
@@ -1813,10 +1908,7 @@ export function subscribePollRealtime(
       (payload: any) => {
         const row = payload.new;
         if (row && row.id) {
-          onUpdate({
-            optionId: String(row.id),
-            votes: Number(row.vote_count !== undefined ? row.vote_count : row.votes) || 0,
-          });
+          onUpdate(parseRealtimeOptionRow(row));
         }
       }
     )
@@ -1832,7 +1924,7 @@ export function subscribePollRealtime(
  * (used to keep Lobby cards and global allPolls state synchronized live)
  */
 export function subscribeAllPollsRealtime(
-  onOptionUpdate: (data: { pollId: string; optionId: string; votes: number }) => void
+  onOptionUpdate: (data: RealtimeOptionUpdatePayload & { pollId: string }) => void
 ): () => void {
   if (!isSupabaseConfigured || !supabase) {
     return () => {};
@@ -1854,8 +1946,7 @@ export function subscribeAllPollsRealtime(
         if (row && row.id && row.poll_id) {
           onOptionUpdate({
             pollId: String(row.poll_id),
-            optionId: String(row.id),
-            votes: Number(row.vote_count !== undefined ? row.vote_count : row.votes) || 0,
+            ...parseRealtimeOptionRow(row),
           });
         }
       }
@@ -2672,8 +2763,229 @@ export async function closePollNow(
   return { success: true, expiresAt: closedAt, dbSynced, error: errorMsg };
 }
 
+/**
+ * Updates candidate posters, titles, director/genre (party), and synopses (subtitle) in DB poll_options
+ * while 100% preserving every existing candidate's vote_count and votes records.
+ * Always writes symbol_number, sort_order, and image_url on every row to prevent DB constraint errors.
+ */
+export async function updatePollCandidates(
+  pollId: string,
+  updatedCandidates: Candidate[],
+  options?: { adminPin?: string; basePoll?: PollStation }
+): Promise<{ success: boolean; candidates: Candidate[]; error?: string }> {
+  const trimmedPollId = (pollId || '').trim();
+  if (!trimmedPollId) {
+    return { success: false, candidates: updatedCandidates, error: '유효하지 않은 투표소 ID입니다.' };
+  }
+
+  if (isProtectedOfficialPoll(options?.basePoll) || OFFICIAL_PRESET_POLL_IDS.has(trimmedPollId)) {
+    return {
+      success: false,
+      candidates: updatedCandidates,
+      error: '기본 공식 투표소의 후보는 수정할 수 없습니다.',
+    };
+  }
+
+  if (!updatedCandidates || updatedCandidates.length < 2) {
+    return {
+      success: false,
+      candidates: updatedCandidates || [],
+      error: '최소 2개 이상의 후보(상영작)가 필요합니다.',
+    };
+  }
+
+  const authUid = await ensureAnonymousAuth();
+  const resolvedPoll: PollStation | undefined =
+    options?.basePoll || getAllPolls().find((p) => p.id === trimmedPollId);
+
+  const pinMatched = Boolean(
+    options?.adminPin &&
+      resolvedPoll?.adminPin &&
+      options.adminPin.trim() === resolvedPoll.adminPin.trim()
+  );
+  if (pinMatched) {
+    unlockPollAdminSession(trimmedPollId);
+  }
+
+  const authorized =
+    pinMatched || (resolvedPoll ? isPollOwnerOrAdmin(resolvedPoll, authUid) : false);
+  if (!authorized) {
+    return {
+      success: false,
+      candidates: updatedCandidates,
+      error: '개설자 관리 비밀번호(숫자 4자리) 인증 후 포스터 및 후보를 수정할 수 있습니다.',
+    };
+  }
+
+  // Fetch authoritative live vote_count map from DB so existing tallies are NEVER reset
+  const existingVoteCounts = new Map<string, number>();
+  const existingDbIds = new Set<string>();
+  if (isSupabaseConfigured && supabase) {
+    try {
+      const { data: existingRows } = await supabase
+        .from('poll_options')
+        .select('id, vote_count')
+        .eq('poll_id', trimmedPollId);
+      (existingRows || []).forEach((row: any) => {
+        const idStr = String(row.id);
+        existingDbIds.add(idStr);
+        existingVoteCounts.set(idStr, Number(row.vote_count) || 0);
+      });
+    } catch (err) {
+      console.warn('[updatePollCandidates fetch existing counts warning]', err);
+    }
+  }
+
+  const DEFAULT_BADGES = ['blue', 'teal', 'amber', 'purple', 'rose', 'emerald', 'indigo', 'orange'];
+  const DEFAULT_ACCENTS = [
+    '#0284C7',
+    '#0F766E',
+    '#D97706',
+    '#7C3AED',
+    '#E11D48',
+    '#10B981',
+    '#4F46E5',
+    '#EA580C',
+  ];
+
+  const normalizedCandidates: Candidate[] = updatedCandidates.map((c, idx) => {
+    const symbolNumber = idx + 1;
+    const candidateId =
+      c.id && c.id.trim()
+        ? c.id.trim()
+        : `${trimmedPollId}-c${symbolNumber}-${Date.now().toString(36)}`;
+    const preservedVotes = existingVoteCounts.has(candidateId)
+      ? existingVoteCounts.get(candidateId)!
+      : Number(c.votes) || 0;
+    const cleanTitle = (c.title || '').trim() || `후보 ${symbolNumber}`;
+    const cleanParty = (c.party || '').trim() || `기호 ${symbolNumber}번`;
+    const cleanSubtitle = (c.subtitle ?? c.description ?? '').trim();
+    const cleanImageUrl =
+      typeof c.imageUrl === 'string' && c.imageUrl.trim() ? c.imageUrl.trim() : undefined;
+
+    return {
+      ...c,
+      id: candidateId,
+      symbolNumber,
+      party: cleanParty,
+      title: cleanTitle,
+      subtitle: cleanSubtitle,
+      description: cleanSubtitle,
+      badgeColor: c.badgeColor || DEFAULT_BADGES[idx % DEFAULT_BADGES.length],
+      accentBg: c.accentBg || DEFAULT_ACCENTS[idx % DEFAULT_ACCENTS.length],
+      votes: preservedVotes,
+      imageUrl: cleanImageUrl,
+    };
+  });
+
+  // Always save locally immediately (updates localStorage custom polls & vps_candidate_posters_v1)
+  if (resolvedPoll) {
+    savePoll({
+      ...resolvedPoll,
+      candidates: normalizedCandidates,
+    });
+  }
+
+  if (!isSupabaseConfigured || !supabase) {
+    return { success: true, candidates: normalizedCandidates };
+  }
+
+  try {
+    if (resolvedPoll) {
+      await ensurePollAndOptionsExist({
+        ...resolvedPoll,
+        candidates: normalizedCandidates,
+      });
+    }
+
+    // Delete any removed option rows (only IDs no longer present; kept options & their votes stay intact)
+    const keepIdSet = new Set(normalizedCandidates.map((c) => c.id));
+    const removedIds = Array.from(existingDbIds).filter((id) => !keepIdSet.has(id));
+    if (removedIds.length > 0) {
+      const delRes = await supabase
+        .from('poll_options')
+        .delete()
+        .eq('poll_id', trimmedPollId)
+        .in('id', removedIds);
+      if (delRes.error) {
+        await supabase
+          .from('votes')
+          .delete()
+          .eq('poll_id', trimmedPollId)
+          .in('option_id', removedIds);
+        await supabase
+          .from('poll_options')
+          .delete()
+          .eq('poll_id', trimmedPollId)
+          .in('id', removedIds);
+      }
+    }
+
+    const optionRows = normalizedCandidates.map((c, idx) => ({
+      id: c.id,
+      poll_id: trimmedPollId,
+      symbol_number: idx + 1,
+      sort_order: idx + 1,
+      party: c.party || `기호 ${idx + 1}번`,
+      title: c.title,
+      subtitle: formatDbOptionSubtitle(c.party, c.subtitle, idx + 1),
+      badge_color: c.badgeColor || 'blue',
+      accent_bg: c.accentBg || '#0284C7',
+      vote_count: c.votes,
+      image_url: c.imageUrl || null,
+    }));
+
+    const { error: upsertErr } = await upsertPollOptionsSafe(optionRows);
+    if (upsertErr) {
+      return {
+        success: false,
+        candidates: normalizedCandidates,
+        error: `후보 포스터 DB 저장 중 오류가 발생했습니다: ${upsertErr.message}`,
+      };
+    }
+
+    const hydratedResult =
+      resolvedPoll && trimmedPollId === FEATURED_CINEMA_POLL_ID
+        ? hydrateFeaturedCinemaPollDefaults({
+            ...resolvedPoll,
+            candidates: normalizedCandidates,
+          }).candidates
+        : normalizedCandidates;
+
+    // Broadcast immediate candidate/poster refresh to all active rooms & lobbies
+    const metaChannel = supabase.channel('voteverse_polls_meta_tx');
+    metaChannel.subscribe(async (status) => {
+      if (status === 'SUBSCRIBED') {
+        try {
+          await metaChannel.send({
+            type: 'broadcast',
+            event: 'poll_candidates_updated',
+            payload: { pollId: trimmedPollId, candidates: hydratedResult },
+          });
+        } catch {
+          // ignore broadcast glitch
+        } finally {
+          setTimeout(() => {
+            supabase?.removeChannel(metaChannel);
+          }, 500);
+        }
+      }
+    });
+
+    return { success: true, candidates: hydratedResult };
+  } catch (err: any) {
+    console.warn('[updatePollCandidates exception]', err);
+    return {
+      success: false,
+      candidates: normalizedCandidates,
+      error: err?.message || '후보 정보 업데이트 중 네트워크 오류가 발생했습니다.',
+    };
+  }
+}
+
 export function subscribePollsMetaRealtime(
-  onPollClosed: (pollId: string, expiresAt: number) => void
+  onPollClosed: (pollId: string, expiresAt: number) => void,
+  onCandidatesUpdated?: (pollId: string, candidates: Candidate[]) => void
 ): () => void {
   if (!isSupabaseConfigured || !supabase) {
     return () => {};
@@ -2706,6 +3018,11 @@ export function subscribePollsMetaRealtime(
       if (payload?.pollId && Number.isFinite(Number(payload.expiresAt))) {
         setClosedPollOverride(String(payload.pollId), Number(payload.expiresAt));
         onPollClosed(String(payload.pollId), Number(payload.expiresAt));
+      }
+    })
+    .on('broadcast', { event: 'poll_candidates_updated' }, ({ payload }: any) => {
+      if (payload?.pollId && Array.isArray(payload.candidates)) {
+        onCandidatesUpdated?.(String(payload.pollId), payload.candidates as Candidate[]);
       }
     })
     .subscribe();

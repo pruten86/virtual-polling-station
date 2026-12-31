@@ -43,6 +43,8 @@ interface CollapsibleHUDProps {
   onOpenLobby?: () => void;
   onCopyInviteLink?: () => void;
   onOpenAvatarChange?: () => void;
+  canEditCandidates?: boolean;
+  onOpenEditCandidates?: () => void;
   totalVoters?: number;
   maxVoters?: number;
   isOfficial?: boolean;
@@ -84,6 +86,8 @@ export const CollapsibleHUD: React.FC<CollapsibleHUDProps> = ({
   onOpenLobby,
   onCopyInviteLink,
   onOpenAvatarChange,
+  canEditCandidates = false,
+  onOpenEditCandidates,
   totalVoters,
   maxVoters,
   isOfficial,
@@ -179,6 +183,22 @@ export const CollapsibleHUD: React.FC<CollapsibleHUDProps> = ({
                 />
                 <span>실시간 {onlineCount}명</span>
               </span>
+
+              {canEditCandidates && onOpenEditCandidates && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    sounds.playClick();
+                    onOpenEditCandidates();
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 sm:py-1 rounded-full bg-slate-800 hover:bg-amber-500/25 border border-amber-400/50 hover:border-amber-300 text-[10px] sm:text-[11px] font-bold text-amber-200 hover:text-white transition cursor-pointer whitespace-nowrap shrink-0"
+                  title="득표수 초기화 없이 포스터 및 후보 정보 수정"
+                >
+                  <span aria-hidden="true">🖼️</span>
+                  <span className="sm:hidden">포스터 수정</span>
+                  <span className="hidden sm:inline">포스터·후보 수정</span>
+                </button>
+              )}
 
               {onOpenAvatarChange && (
                 <button
@@ -308,6 +328,24 @@ export const CollapsibleHUD: React.FC<CollapsibleHUDProps> = ({
 
                 {/* Right Action Buttons (Compact Single Line) */}
                 <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 flex-nowrap ml-auto">
+                  {canEditCandidates && onOpenEditCandidates && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sounds.playClick();
+                        onOpenEditCandidates();
+                      }}
+                      className="flex items-center gap-1 px-1.5 sm:px-2.5 py-0.5 sm:py-1 rounded-full bg-amber-500/15 border border-amber-400/55 hover:border-amber-300 hover:bg-amber-500/25 text-amber-200 hover:text-white font-bold transition cursor-pointer text-[10px] sm:text-xs whitespace-nowrap shrink-0"
+                      title="득표수 초기화 없이 포스터 및 후보 정보 수정"
+                    >
+                      <span aria-hidden="true" className="text-[11px] sm:text-xs leading-none">
+                        🖼️
+                      </span>
+                      <span className="sm:hidden">포스터 수정</span>
+                      <span className="hidden sm:inline">포스터·후보 수정</span>
+                    </button>
+                  )}
+
                   {onOpenAvatarChange && (
                     <button
                       type="button"

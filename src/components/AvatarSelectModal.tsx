@@ -32,7 +32,9 @@ import {
   subscribePollsMetaRealtime,
   unlockPollAdminSession,
   isPollOwnerOrAdmin,
+  isProtectedOfficialPoll,
   findPrivatePollByAccessCode,
+  RealtimeOptionUpdatePayload,
 } from '../lib/voteverseBackend';
 import {
   CreatePollModal,
@@ -40,6 +42,7 @@ import {
   ResultVisibilitySelector,
   CandidatePosterInput,
 } from './CreatePollModal';
+import { EditCandidatesModal } from './EditCandidatesModal';
 import {
   compressImageFileToDataUrl,
   extractImageFileFromDataTransfer,
@@ -115,14 +118,43 @@ export const AvatarSelectModal: React.FC<PollLobbyModalProps> = ({
       }
     });
 
-    const unsubscribeAll = subscribeAllPollsRealtime(({ pollId, optionId, votes }) => {
+    const mergeRealtimeOption = (c: Candidate, payload: RealtimeOptionUpdatePayload): Candidate => {
+      if (c.id !== payload.optionId) return c;
+      const nextImg = payload.hasImageField
+        ? payload.imageUrl || undefined
+        : c.imageUrl;
+      return {
+        ...c,
+        votes: payload.votes,
+        ...(payload.symbolNumber ? { symbolNumber: payload.symbolNumber } : {}),
+        ...(payload.party ? { party: payload.party } : {}),
+        ...(payload.title ? { title: payload.title } : {}),
+        ...(payload.subtitle !== undefined
+          ? { subtitle: payload.subtitle, description: payload.subtitle }
+          : {}),
+        ...(payload.badgeColor ? { badgeColor: payload.badgeColor } : {}),
+        ...(payload.accentBg ? { accentBg: payload.accentBg } : {}),
+        ...(payload.hasImageField
+          ? { imageUrl: nextImg, ...(nextImg ? { imageCrop: undefined } : {}) }
+          : {}),
+      };
+    };
+
+    const unsubscribeAll = subscribeAllPollsRealtime((payload) => {
       if (!isMounted) return;
+      const { pollId } = payload;
       setPolls((prev) => {
         const next = prev.map((p) => {
           if (p.id !== pollId) return p;
           return {
             ...p,
-            candidates: p.candidates.map((c) => (c.id === optionId ? { ...c, votes } : c)),
+            candidates: p.candidates.map((c) =>
+              p.isOfficial
+                ? c.id === payload.optionId
+                  ? { ...c, votes: payload.votes }
+                  : c
+                : mergeRealtimeOption(c, payload)
+            ),
           };
         });
         queueMicrotask(() => {
@@ -138,16 +170,30 @@ export const AvatarSelectModal: React.FC<PollLobbyModalProps> = ({
       }
     });
 
-    const unsubscribeMeta = subscribePollsMetaRealtime((pollId, expiresAt) => {
-      if (!isMounted) return;
-      setPolls((prev) => {
-        const next = prev.map((p) => (p.id === pollId ? { ...p, expiresAt } : p));
-        queueMicrotask(() => {
-          if (isMounted) onPollsUpdated?.(next);
+    const unsubscribeMeta = subscribePollsMetaRealtime(
+      (pollId, expiresAt) => {
+        if (!isMounted) return;
+        setPolls((prev) => {
+          const next = prev.map((p) => (p.id === pollId ? { ...p, expiresAt } : p));
+          queueMicrotask(() => {
+            if (isMounted) onPollsUpdated?.(next);
+          });
+          return next;
         });
-        return next;
-      });
-    });
+      },
+      (pollId, updatedCandidates) => {
+        if (!isMounted) return;
+        setPolls((prev) => {
+          const next = prev.map((p) =>
+            p.id === pollId ? { ...p, candidates: updatedCandidates } : p
+          );
+          queueMicrotask(() => {
+            if (isMounted) onPollsUpdated?.(next);
+          });
+          return next;
+        });
+      }
+    );
 
     const timer = window.setInterval(() => {
       setTick((t) => t + 1);
@@ -176,6 +222,9 @@ export const AvatarSelectModal: React.FC<PollLobbyModalProps> = ({
   } | null>(null);
   const [adminPinInput, setAdminPinInput] = useState('');
   const [adminPinError, setAdminPinError] = useState<string | null>(null);
+
+  // Quick Poster & Candidate Editor Modal State (Preserves 100% of existing votes)
+  const [editingCandidatesPoll, setEditingCandidatesPoll] = useState<PollStation | null>(null);
 
   // Edit Poll Modal State
   const [editingPoll, setEditingPoll] = useState<PollStation | null>(null);
@@ -856,6 +905,23 @@ export const AvatarSelectModal: React.FC<PollLobbyModalProps> = ({
                       </div>
 
                       <div className="flex items-center gap-1.5 flex-wrap justify-end shrink-0">
+                        {!isProtectedOfficialPoll(poll) &&
+                          (isPollOwnerOrAdmin(poll, authUserId) || Boolean(poll.adminPin)) && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                sounds.playClick();
+                                setEditingCandidatesPoll(poll);
+                              }}
+                              title="득표수 초기화 없이 포스터 및 후보 정보 수정"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/45 text-amber-200 hover:text-white text-[11px] font-bold whitespace-nowrap shrink-0 transition cursor-pointer"
+                            >
+                              <span aria-hidden="true">🖼️</span>
+                              <span>포스터·후보 수정</span>
+                            </button>
+                          )}
+
                         <button
                           type="button"
                           onClick={(e) => handleCopyLink(poll, e)}
@@ -1084,6 +1150,23 @@ export const AvatarSelectModal: React.FC<PollLobbyModalProps> = ({
                             </div>
 
                             <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                              {!isProtectedOfficialPoll(p) &&
+                                (isOwner || Boolean(p.adminPin)) && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      sounds.playClick();
+                                      setEditingCandidatesPoll(p);
+                                    }}
+                                    title="득표수 초기화 없이 포스터 및 후보 정보 수정"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/45 text-amber-200 hover:text-white text-[11px] font-bold transition cursor-pointer whitespace-nowrap shrink-0"
+                                  >
+                                    <span aria-hidden="true">🖼️</span>
+                                    <span>포스터·후보 수정</span>
+                                  </button>
+                                )}
+
                               <button
                                 type="button"
                                 onClick={(e) => handleCopyLink(p, e)}
@@ -1469,7 +1552,14 @@ export const AvatarSelectModal: React.FC<PollLobbyModalProps> = ({
                         try {
                           const compressed =
                             editTheme === 'cinema'
-                              ? await compressImageFileToDataUrl(file, 320, 0.78, 480)
+                              ? await compressImageFileToDataUrl(
+                                  file,
+                                  320,
+                                  0.8,
+                                  480,
+                                  'contain',
+                                  '#141722'
+                                )
                               : await compressImageFileToDataUrl(file, 240, 0.72);
                           sounds.playClick();
                           handleEditCandidatePosterChange(idx, compressed);
@@ -1652,6 +1742,27 @@ export const AvatarSelectModal: React.FC<PollLobbyModalProps> = ({
             </button>
           </div>
         </div>
+      )}
+      {/* Lossless Poster & Candidate Editor Modal (Preserves 100% of existing DB vote counts) */}
+      {editingCandidatesPoll && (
+        <EditCandidatesModal
+          poll={editingCandidatesPoll}
+          authUserId={authUserId}
+          onSaved={(updatedCandidates) => {
+            const targetId = editingCandidatesPoll.id;
+            setPolls((prev) => {
+              const next = prev.map((item) =>
+                item.id === targetId ? { ...item, candidates: updatedCandidates } : item
+              );
+              queueMicrotask(() => {
+                onPollsUpdated?.(next);
+              });
+              return next;
+            });
+            setEditingCandidatesPoll(null);
+          }}
+          onClose={() => setEditingCandidatesPoll(null)}
+        />
       )}
     </div>
   );

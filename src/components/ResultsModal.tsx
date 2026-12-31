@@ -36,6 +36,7 @@ import {
   getPollWinnerSummary,
   formatClosedDateTimeDot,
   formatScheduledDeadlineKorean,
+  parseOptionPartyAndSubtitle,
 } from '../data/presetPolls';
 import {
   renderWinnerCertificateCanvas,
@@ -206,17 +207,56 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
               updatedRow.vote_count !== undefined
                 ? Number(updatedRow.vote_count)
                 : Number(updatedRow.votes);
-            if (!Number.isNaN(nextVotes)) {
-              setLiveCandidates((prev) => {
-                const next = prev.map((c) =>
-                  c.id === updatedRow.id ? { ...c, votes: nextVotes } : c
-                );
-                if (onRealtimeCandidateUpdate) {
-                  onRealtimeCandidateUpdate(next);
+            setLiveCandidates((prev) => {
+              const next = prev.map((c) => {
+                if (c.id !== updatedRow.id) return c;
+                const safeVotes = !Number.isNaN(nextVotes) ? nextVotes : c.votes;
+                if (isOfficial) {
+                  return { ...c, votes: safeVotes };
                 }
-                return next;
+                const sym =
+                  Number(updatedRow.symbol_number ?? updatedRow.sort_order) || c.symbolNumber;
+                const hasText =
+                  updatedRow.party !== undefined || updatedRow.subtitle !== undefined;
+                const parsedText = hasText
+                  ? parseOptionPartyAndSubtitle(updatedRow.party, updatedRow.subtitle, sym)
+                  : null;
+                const hasImg = 'image_url' in updatedRow;
+                const nextImg = hasImg
+                  ? typeof updatedRow.image_url === 'string' && updatedRow.image_url.trim()
+                    ? updatedRow.image_url.trim()
+                    : undefined
+                  : c.imageUrl;
+                return {
+                  ...c,
+                  votes: safeVotes,
+                  symbolNumber: sym,
+                  ...(typeof updatedRow.title === 'string' && updatedRow.title.trim()
+                    ? { title: updatedRow.title }
+                    : {}),
+                  ...(parsedText
+                    ? {
+                        party: parsedText.party,
+                        subtitle: parsedText.subtitle,
+                        description: parsedText.subtitle,
+                      }
+                    : {}),
+                  ...(typeof updatedRow.badge_color === 'string' && updatedRow.badge_color
+                    ? { badgeColor: updatedRow.badge_color }
+                    : {}),
+                  ...(typeof updatedRow.accent_bg === 'string' && updatedRow.accent_bg
+                    ? { accentBg: updatedRow.accent_bg }
+                    : {}),
+                  ...(hasImg
+                    ? { imageUrl: nextImg, ...(nextImg ? { imageCrop: undefined } : {}) }
+                    : {}),
+                };
               });
-            }
+              if (onRealtimeCandidateUpdate) {
+                onRealtimeCandidateUpdate(next);
+              }
+              return next;
+            });
           }
         }
       )

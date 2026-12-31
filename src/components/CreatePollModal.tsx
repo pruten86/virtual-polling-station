@@ -7,6 +7,7 @@ import { getVoterUUID } from '../lib/supabase';
 import {
   POLL_TEMPLATES,
   CINEMA_POLL_TEMPLATES,
+  FEATURED_TOLERANCE_CINEMA_TEMPLATE,
   PollTemplateId,
   resolveTemplateChoiceImageUrl,
   getPartySuggestionsForCandidate,
@@ -419,7 +420,7 @@ export const CandidatePosterInput: React.FC<CandidatePosterInputProps> = ({
   const processImageFile = async (file: File, sourceLabel: string) => {
     try {
       const compressed = isCinema
-        ? await compressImageFileToDataUrl(file, 320, 0.78, 480)
+        ? await compressImageFileToDataUrl(file, 320, 0.8, 480, 'contain', '#141722')
         : await compressImageFileToDataUrl(file, 240, 0.72);
       sounds.playClick();
       onImageChange(compressed);
@@ -504,7 +505,7 @@ export const CandidatePosterInput: React.FC<CandidatePosterInputProps> = ({
         }}
         title="클릭 후 Ctrl+V(Cmd+V)로 복사한 이미지를 바로 붙여넣거나 파일을 드래그하세요"
         className={`relative overflow-hidden shrink-0 flex flex-col items-center justify-center text-center select-none transition cursor-pointer focus:outline-none ${
-          isCinema ? 'w-12 h-[72px] rounded-md' : 'w-12 h-12 rounded-lg'
+          isCinema ? 'w-12 h-[72px] rounded-md bg-[#141722]' : 'w-12 h-12 rounded-lg'
         } ${
           imageUrl
             ? isCinema
@@ -521,7 +522,11 @@ export const CandidatePosterInput: React.FC<CandidatePosterInputProps> = ({
               src={imageUrl}
               alt={`후보 ${candidateIndex + 1} 포스터 미리보기`}
               referrerPolicy="no-referrer"
-              className="w-full h-full object-cover"
+              className={
+                isCinema
+                  ? 'w-full h-full object-contain bg-[#141722]'
+                  : 'w-full h-full object-cover'
+              }
             />
             {isPasteArmed && (
               <div className="absolute inset-x-0 bottom-0 bg-amber-500/90 text-slate-950 text-[8.5px] font-extrabold py-0.5 leading-none">
@@ -564,7 +569,13 @@ export const CandidatePosterInput: React.FC<CandidatePosterInputProps> = ({
               }`}
             >
               <Upload className="w-3 h-3 shrink-0" />
-              <span>{imageUrl ? '파일 변경' : isCinema ? '포스터 파일 선택' : '사진 파일 선택'}</span>
+              <span>
+                {isCinema
+                  ? '🖼️ 포스터 첨부/변경'
+                  : imageUrl
+                  ? '사진 파일 변경'
+                  : '사진 파일 선택'}
+              </span>
             </button>
 
             {imageUrl && (
@@ -620,6 +631,8 @@ interface DraftChoice {
   title: string;
   party: string;
   subtitle: string;
+  accentBg?: string;
+  badgeColor?: string;
   imageUrl?: string;
 }
 
@@ -684,6 +697,8 @@ export const CreatePollModal: React.FC<CreatePollModalProps> = ({
         title: c.title,
         party: c.party,
         subtitle: c.subtitle,
+        accentBg: c.accentBg,
+        badgeColor: c.badgeColor,
         imageUrl: resolveTemplateChoiceImageUrl(c),
       }))
     );
@@ -771,7 +786,7 @@ export const CreatePollModal: React.FC<CreatePollModalProps> = ({
     try {
       const compressed =
         pollTheme === 'cinema'
-          ? await compressImageFileToDataUrl(file, 320, 0.78, 480)
+          ? await compressImageFileToDataUrl(file, 320, 0.8, 480, 'contain', '#141722')
           : await compressImageFileToDataUrl(file, 240, 0.72);
       sounds.playClick();
       handleSetCandidatePhoto(idx, compressed);
@@ -857,8 +872,8 @@ export const CreatePollModal: React.FC<CreatePollModalProps> = ({
           party: finalParty,
           title: cleanTitle,
           subtitle: finalSubtitle,
-          badgeColor: colors[idx % colors.length],
-          accentBg: hexes[idx % hexes.length],
+          badgeColor: c.badgeColor || colors[idx % colors.length],
+          accentBg: c.accentBg || hexes[idx % hexes.length],
           description: finalSubtitle,
           votes: 0,
           ...(c.imageUrl ? { imageUrl: c.imageUrl } : {}),
@@ -972,6 +987,16 @@ export const CreatePollModal: React.FC<CreatePollModalProps> = ({
             <span>🎬 시네마 영화관 투표소</span>
           </button>
         </div>
+
+        {pollTheme === 'cinema' && (
+          <button
+            type="button"
+            onClick={() => handleApplyTemplate(FEATURED_TOLERANCE_CINEMA_TEMPLATE.id)}
+            className="w-full py-2 px-3 rounded-lg bg-gradient-to-r from-rose-900/85 via-amber-900/65 to-rose-900/85 hover:from-rose-800 hover:via-amber-800/80 hover:to-rose-800 border border-amber-400/75 text-amber-100 text-xs font-extrabold shadow-sm transition cursor-pointer flex items-center justify-center gap-1.5 active:scale-98 whitespace-nowrap"
+          >
+            <span>🍿 이번 영화모임 4편 자동 채우기</span>
+          </button>
+        )}
       </div>
 
       {/* 1-Click 5 Situation / Cinema Templates Bar */}
@@ -1284,7 +1309,7 @@ export const CreatePollModal: React.FC<CreatePollModalProps> = ({
 
         <p className="text-[10px] text-slate-400">
           {pollTheme === 'cinema'
-            ? '※ 웹에서 찾은 영화 포스터를 [우클릭 → 이미지 복사]한 뒤 포스터 박스를 클릭하고 Ctrl+V를 누르면 파일 저장 없이 2:3 비율(320×480)로 즉시 첨부됩니다.'
+            ? '※ 웹·편집 포스터를 첨부하거나 Ctrl+V로 붙여넣으면 원본 비율을 유지(무손실 여백 보정 · 글자 잘림 없음)하여 2:3 세로형(320×480)으로 깔끔하게 저장됩니다.'
             : '※ 정당명이나 한줄 공약을 비워두셔도 개설 시 후보 키워드에 맞춰 센스 있는 정당명과 공약이 자동 완성됩니다.'}
         </p>
       </div>

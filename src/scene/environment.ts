@@ -3170,18 +3170,23 @@ export function buildPollingStationEnvironment(): EnvironmentResult {
   galleryHeaderCanvas.width = 1024;
   galleryHeaderCanvas.height = 128;
   const ghCtx = galleryHeaderCanvas.getContext('2d')!;
-  ghCtx.fillStyle = '#15121F';
-  ghCtx.fillRect(0, 0, 1024, 128);
-  ghCtx.strokeStyle = '#D4AF37';
-  ghCtx.lineWidth = 6;
-  ghCtx.strokeRect(6, 6, 1012, 116);
-  ghCtx.fillStyle = '#F5D77F';
-  ghCtx.font = '900 42px "Pretendard", "Noto Sans KR", sans-serif';
-  ghCtx.textAlign = 'center';
-  ghCtx.textBaseline = 'middle';
-  ghCtx.fillText('🎬 NOW VOTING  ·  상영 후보작 포스터 갤러리', 512, 66);
+  const paintCinemaGalleryHeader = (candidateCount: number) => {
+    const safeCount = Math.max(1, candidateCount || 4);
+    ghCtx.fillStyle = '#15121F';
+    ghCtx.fillRect(0, 0, 1024, 128);
+    ghCtx.strokeStyle = '#D4AF37';
+    ghCtx.lineWidth = 6;
+    ghCtx.strokeRect(6, 6, 1012, 116);
+    ghCtx.fillStyle = '#F5D77F';
+    ghCtx.font = '900 42px "Pretendard", "Noto Sans KR", sans-serif';
+    ghCtx.textAlign = 'center';
+    ghCtx.textBaseline = 'middle';
+    ghCtx.fillText(`🎬 NOW VOTING  ·  상영 후보작 ${safeCount}선`, 512, 66);
+  };
+  paintCinemaGalleryHeader(4);
   const galleryHeaderTex = new THREE.CanvasTexture(galleryHeaderCanvas);
   galleryHeaderTex.colorSpace = THREE.SRGBColorSpace;
+  galleryHeaderTex.anisotropy = 8;
 
   const galleryHeaderFrame = new THREE.Mesh(
     createRoundedPanelGeometry(6.2, 0.48, 0.08, 0.08, 0.015),
@@ -3237,7 +3242,7 @@ export function buildPollingStationEnvironment(): EnvironmentResult {
     pCanvas.height = 540;
     const pTex = new THREE.CanvasTexture(pCanvas);
     pTex.colorSpace = THREE.SRGBColorSpace;
-    pTex.anisotropy = 4;
+    pTex.anisotropy = 8;
 
     const posterPlane = new THREE.Mesh(
       new THREE.PlaneGeometry(1.16, 1.74),
@@ -3354,9 +3359,12 @@ export function buildPollingStationEnvironment(): EnvironmentResult {
     const gSeq = ++cinemaGallerySeq;
 
     const run = async () => {
-      // A. Paint Left-Wall 2:3 LED Lightboxes
+      // A. Paint Left-Wall 2:3 LED Lightboxes & Dynamic 'NOW VOTING · 상영 후보작 N선' Marquee
       const visibleList = candidates.slice(0, MAX_LIGHTBOX_SLOTS);
       const count = visibleList.length;
+      paintCinemaGalleryHeader(count || candidates.length || 4);
+      galleryHeaderTex.needsUpdate = true;
+
       const spacing = count <= 3 ? 2.05 : count === 4 ? 1.78 : 1.56;
       const centerZ = 2.15;
       const startZ = centerZ - ((Math.max(1, count) - 1) * spacing) / 2;
@@ -3372,7 +3380,7 @@ export function buildPollingStationEnvironment(): EnvironmentResult {
 
         const cand = visibleList[i];
         const pCtx = slot.posterCanvas.getContext('2d')!;
-        pCtx.fillStyle = '#14111D';
+        pCtx.fillStyle = '#141722';
         pCtx.fillRect(0, 0, 360, 540);
         await drawCandidateVisualOnCanvas(pCtx, cand, 0, 0, 360, 540, {
           radius: 0,
@@ -3388,19 +3396,22 @@ export function buildPollingStationEnvironment(): EnvironmentResult {
         nCtx.lineWidth = 4;
         nCtx.strokeRect(4, 4, 376, 88);
 
-        nCtx.fillStyle = '#F3D27A';
-        nCtx.font = '800 22px "Pretendard", "Noto Sans KR", sans-serif';
         nCtx.textAlign = 'center';
         nCtx.textBaseline = 'middle';
-        const partyShort = cand.party
-          ? `기호 ${cand.symbolNumber} · ${cand.party.slice(0, 12)}`
-          : `기호 ${cand.symbolNumber}`;
-        nCtx.fillText(partyShort, 192, 29);
+        nCtx.fillStyle = '#FFF7D6';
+        nCtx.font = '900 23px "Pretendard", "Noto Sans KR", sans-serif';
+        const rawTitle = (cand.title || `후보작 ${cand.symbolNumber}`).trim();
+        const titleShort = rawTitle.length > 11 ? `${rawTitle.slice(0, 11)}…` : rawTitle;
+        nCtx.fillText(`기호 ${cand.symbolNumber} · ${titleShort}`, 192, 33);
 
-        nCtx.fillStyle = '#FFFFFF';
-        nCtx.font = '900 25px "Pretendard", "Noto Sans KR", sans-serif';
-        const titleShort = cand.title.length > 13 ? `${cand.title.slice(0, 13)}…` : cand.title;
-        nCtx.fillText(titleShort, 192, 65);
+        nCtx.fillStyle = '#D4AF37';
+        nCtx.font = '700 18px "Pretendard", "Noto Sans KR", sans-serif';
+        const partyLine = cand.party
+          ? cand.party.length > 16
+            ? `${cand.party.slice(0, 15)}…`
+            : cand.party
+          : '시네마 특별 상영 후보작';
+        nCtx.fillText(partyLine, 192, 68);
         slot.plateTex.needsUpdate = true;
       }
 

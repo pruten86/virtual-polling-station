@@ -25,6 +25,8 @@ const FallbackCinemaPosterSvg: React.FC<{
   symbolNumber: number;
 }> = ({ title, party, accentBg, symbolNumber }) => {
   const gradId = `cinema_poster_bg_${symbolNumber}`;
+  const glowId = `cinema_poster_glow_${symbolNumber}`;
+  const themeColor = accentBg || '#D97706';
   const cleanTitle = (title || `후보작 ${symbolNumber}`).trim();
   const line1 = cleanTitle.slice(0, 7);
   const line2 = cleanTitle.length > 7 ? cleanTitle.slice(7, 14) : '';
@@ -34,14 +36,19 @@ const FallbackCinemaPosterSvg: React.FC<{
     <svg viewBox="0 0 100 150" className="w-full h-full block select-none" aria-hidden="true">
       <defs>
         <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="#161426" />
-          <stop offset="52%" stopColor="#261A33" />
-          <stop offset="100%" stopColor="#12101D" />
+          <stop offset="0%" stopColor="#141722" />
+          <stop offset="55%" stopColor="#1C2032" />
+          <stop offset="100%" stopColor="#10131C" />
         </linearGradient>
+        <radialGradient id={glowId} cx="50%" cy="34%" r="60%">
+          <stop offset="0%" stopColor={themeColor} stopOpacity="0.42" />
+          <stop offset="100%" stopColor="#141722" stopOpacity="0" />
+        </radialGradient>
       </defs>
       <rect width="100" height="150" fill={`url(#${gradId})`} />
+      <rect width="100" height="150" fill={`url(#${glowId})`} />
       {/* Top warm spotlight cone */}
-      <polygon points="50,4 10,138 90,138" fill="rgba(245, 196, 81, 0.08)" />
+      <polygon points="50,4 10,138 90,138" fill="rgba(245, 196, 81, 0.07)" />
       {/* Gold double poster border */}
       <rect
         x="5"
@@ -495,7 +502,11 @@ export const CandidateThumbnail: React.FC<CandidateThumbnailProps> = ({
         alt={candidate.title}
         referrerPolicy="no-referrer"
         onError={() => setLoadFailed(true)}
-        className="w-full h-full object-cover select-none"
+        className={
+          isCinema
+            ? 'w-full h-full object-contain bg-[#141722] select-none'
+            : 'w-full h-full object-cover select-none'
+        }
       />
     ) : isCinema ? (
       <FallbackCinemaPosterSvg
@@ -513,7 +524,7 @@ export const CandidateThumbnail: React.FC<CandidateThumbnailProps> = ({
     );
 
   const borderClass = isCinema
-    ? 'border border-amber-400/60 shadow-md bg-slate-950'
+    ? 'border border-amber-400/60 shadow-md bg-[#141722]'
     : 'border border-slate-300/80 shadow-sm';
 
   if (onClick) {
