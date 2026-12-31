@@ -17,6 +17,7 @@ import {
   normalizePollTheme,
   isDeletedImageSentinel,
   sanitizeCandidateImageUrl,
+  isUnlimitedMaxVoters,
 } from './types';
 import { sounds, playEmoteSound } from './sound';
 import {
@@ -812,33 +813,51 @@ export default function App() {
     const unsubscribeMeta = subscribePollsMetaRealtime(
       (pollId, expiresAt) => {
         setAllPolls((prevPolls) =>
-          prevPolls.map((p) => (p.id === pollId ? { ...p, expiresAt } : p))
+          prevPolls.map((p) => (p.id === pollId ? { ...p, isPermanent: false, expiresAt } : p))
         );
         if (pollId === currentPollRef.current.id) {
           setCurrentPoll((prev) => {
             if (prev.id !== pollId) return prev;
-            const next = { ...prev, expiresAt };
+            const next = { ...prev, isPermanent: false, expiresAt };
             currentPollRef.current = next;
             return next;
           });
         }
+        setNowTs(Date.now());
       },
       (pollId, updatedCandidates, pollMeta) => {
+        const applyPollMeta = (base: PollStation): PollStation => {
+          const nextPerm =
+            typeof pollMeta?.isPermanent === 'boolean' ? pollMeta.isPermanent : base.isPermanent;
+          const nextExpires = nextPerm
+            ? undefined
+            : pollMeta?.expiresAt === null
+            ? undefined
+            : typeof pollMeta?.expiresAt === 'number'
+            ? pollMeta.expiresAt
+            : base.expiresAt;
+          return {
+            ...base,
+            title: pollMeta?.title || base.title,
+            description:
+              pollMeta?.description !== undefined ? pollMeta.description : base.description,
+            theme: pollMeta?.theme ? normalizePollTheme(pollMeta.theme, base.id) : base.theme,
+            ...(pollMeta?.category ? { category: pollMeta.category } : {}),
+            ...(typeof pollMeta?.maxVoters === 'number' ? { maxVoters: pollMeta.maxVoters } : {}),
+            ...(typeof nextPerm === 'boolean' ? { isPermanent: nextPerm } : {}),
+            expiresAt: nextExpires,
+            ...(typeof pollMeta?.durationHours === 'number'
+              ? { durationHours: pollMeta.durationHours }
+              : {}),
+            ...(pollMeta?.resultVisibility
+              ? { resultVisibility: normalizeResultVisibility(pollMeta.resultVisibility) }
+              : {}),
+            candidates: updatedCandidates,
+          };
+        };
+
         setAllPolls((prevPolls) =>
-          prevPolls.map((p) =>
-            p.id === pollId
-              ? {
-                  ...p,
-                  title: pollMeta?.title || p.title,
-                  description:
-                    pollMeta?.description !== undefined ? pollMeta.description : p.description,
-                  theme: pollMeta?.theme
-                    ? normalizePollTheme(pollMeta.theme, p.id)
-                    : p.theme,
-                  candidates: updatedCandidates,
-                }
-              : p
-          )
+          prevPolls.map((p) => (p.id === pollId ? applyPollMeta(p) : p))
         );
         if (pollId === currentPollRef.current.id) {
           setCandidates(updatedCandidates);
@@ -849,20 +868,12 @@ export default function App() {
           }
           setCurrentPoll((prev) => {
             if (prev.id !== pollId) return prev;
-            const next: PollStation = {
-              ...prev,
-              title: pollMeta?.title || prev.title,
-              description:
-                pollMeta?.description !== undefined ? pollMeta.description : prev.description,
-              theme: pollMeta?.theme
-                ? normalizePollTheme(pollMeta.theme, prev.id)
-                : prev.theme,
-              candidates: updatedCandidates,
-            };
+            const next = applyPollMeta(prev);
             currentPollRef.current = next;
             return next;
           });
         }
+        setNowTs(Date.now());
       },
       (resetPollId) => {
         clearLocalVoteCache(resetPollId);
@@ -897,6 +908,41 @@ export default function App() {
           setVoteTimestamp('');
           setCurrentStep(1);
         }
+      },
+      (reopenedPollId, schedule) => {
+        const applyReopen = (base: PollStation): PollStation => ({
+          ...base,
+          isPermanent: schedule.isPermanent,
+          expiresAt: schedule.isPermanent
+            ? undefined
+            : typeof schedule.expiresAt === 'number'
+            ? schedule.expiresAt
+            : undefined,
+          ...(typeof schedule.durationHours === 'number'
+            ? { durationHours: schedule.durationHours }
+            : {}),
+        });
+
+        setAllPolls((prevPolls) =>
+          prevPolls.map((p) => (p.id === reopenedPollId ? applyReopen(p) : p))
+        );
+        if (reopenedPollId === currentPollRef.current.id) {
+          setCurrentPoll((prev) => {
+            if (prev.id !== reopenedPollId) return prev;
+            const next = applyReopen(prev);
+            currentPollRef.current = next;
+            return next;
+          });
+        }
+        setEditingTargetPoll((prev) =>
+          prev && prev.id === reopenedPollId ? applyReopen(prev) : prev
+        );
+        setLobbyResultsPoll((prev) =>
+          prev && prev.poll.id === reopenedPollId
+            ? { ...prev, poll: applyReopen(prev.poll) }
+            : prev
+        );
+        setNowTs(Date.now());
       }
     );
 
@@ -1453,8 +1499,11 @@ export default function App() {
 
   const totalVotes = candidates.reduce((s, c) => s + c.votes, 0);
   const maxCapacity = currentPoll.maxVoters || 100;
-  // Official polls never reach capacity lock because they auto-expand
-  const isCapacityReached = !currentPoll.isOfficial && totalVotes >= maxCapacity;
+  // Official polls and unlimited-capacity polls never reach capacity lock
+  const isCapacityReached =
+    !currentPoll.isOfficial &&
+    !isUnlimitedMaxVoters(currentPoll.maxVoters) &&
+    totalVotes >= maxCapacity;
   const isCurrentPollClosed =
     !isPollPermanent(currentPoll) && Boolean(currentPoll.expiresAt && currentPoll.expiresAt <= nowTs);
   const showOperatorManageButton =
@@ -1572,14 +1621,14 @@ export default function App() {
     [operatorPinInput, pinPromptPoll, resolveLatestPollForManage]
   );
 
-  // Immediately close a user-created poll (never official preset polls)
+  // Immediately close a poll (user-created polls with operator PIN, or official polls when Master Admin explicitly requests)
   const handleClosePollNow = useCallback(
     async (targetPoll?: PollStation, adminPinOverride?: string) => {
       const pollToClose = targetPoll || currentPollRef.current;
 
-      if (isProtectedOfficialPoll(pollToClose)) {
+      if (!isMasterAdmin && isProtectedOfficialPoll(pollToClose)) {
         sounds.playWarning();
-        showToast('기본 공식 투표소는 상시 체험 공간이므로 수동으로 마감할 수 없습니다.');
+        showToast('기본 공식 투표소는 마스터 운영자 모드에서만 마감 설정을 변경할 수 있습니다.');
         return;
       }
 
@@ -1605,11 +1654,13 @@ export default function App() {
       }
 
       setAllPolls((prev) =>
-        prev.map((p) => (p.id === pollToClose.id ? { ...p, expiresAt: res.expiresAt } : p))
+        prev.map((p) =>
+          p.id === pollToClose.id ? { ...p, isPermanent: false, expiresAt: res.expiresAt } : p
+        )
       );
       if (pollToClose.id === currentPollRef.current.id) {
         setCurrentPoll((prev) => {
-          const next = { ...prev, expiresAt: res.expiresAt };
+          const next = { ...prev, isPermanent: false, expiresAt: res.expiresAt };
           currentPollRef.current = next;
           return next;
         });
@@ -1617,11 +1668,13 @@ export default function App() {
         setIsBallotPaperOpen(false);
       }
       setEditingTargetPoll((prev) =>
-        prev && prev.id === pollToClose.id ? { ...prev, expiresAt: res.expiresAt } : prev
+        prev && prev.id === pollToClose.id
+          ? { ...prev, isPermanent: false, expiresAt: res.expiresAt }
+          : prev
       );
       setLobbyResultsPoll((prev) =>
         prev && prev.poll.id === pollToClose.id
-          ? { ...prev, poll: { ...prev.poll, expiresAt: res.expiresAt } }
+          ? { ...prev, poll: { ...prev.poll, isPermanent: false, expiresAt: res.expiresAt } }
           : prev
       );
       setNowTs(Date.now());
@@ -2741,13 +2794,17 @@ export default function App() {
     }
     const hasSelectedCandidates =
       Array.isArray(selectedPoll.candidates) && selectedPoll.candidates.length > 0;
+    const resolvedPerm =
+      typeof selectedPoll.isPermanent === 'boolean'
+        ? selectedPoll.isPermanent
+        : isPollPermanent(selectedPoll);
     return {
       ...presetMatch,
       ...selectedPoll,
       isOfficial: true,
       theme: normalizePollTheme(selectedPoll.theme ?? presetMatch.theme, selectedPoll.id),
-      isPermanent: isPollPermanent(presetMatch),
-      expiresAt: isPollPermanent(presetMatch)
+      isPermanent: resolvedPerm,
+      expiresAt: resolvedPerm
         ? undefined
         : selectedPoll.expiresAt ?? presetMatch.expiresAt,
       candidates: hasSelectedCandidates ? selectedPoll.candidates : presetMatch.candidates,
@@ -3487,6 +3544,39 @@ export default function App() {
             isMasterAdmin={isMasterAdmin}
             isPollClosed={isEditTargetClosed}
             onClosePollNow={() => handleClosePollNow(activeEditPoll, verifiedOperatorPin)}
+            onPollScheduleChanged={({
+              isPermanent: nextPerm,
+              expiresAt: nextExp,
+              durationHours: nextDur,
+            }) => {
+              const applySchedule = (base: PollStation): PollStation => ({
+                ...base,
+                isPermanent: nextPerm,
+                expiresAt: nextPerm ? undefined : nextExp,
+                ...(typeof nextDur === 'number' ? { durationHours: nextDur } : {}),
+              });
+
+              setAllPolls((prev) =>
+                prev.map((p) => (p.id === activeEditPoll.id ? applySchedule(p) : p))
+              );
+              setEditingTargetPoll((prev) =>
+                prev && prev.id === activeEditPoll.id ? applySchedule(prev) : prev
+              );
+              setLobbyResultsPoll((prev) =>
+                prev && prev.poll.id === activeEditPoll.id
+                  ? { ...prev, poll: applySchedule(prev.poll) }
+                  : prev
+              );
+              if (activeEditPoll.id === currentPollRef.current.id) {
+                setCurrentPoll((prev) => {
+                  const next = applySchedule(prev);
+                  currentPollRef.current = next;
+                  return next;
+                });
+              }
+              setNowTs(Date.now());
+              showToast(`🔄 [${activeEditPoll.title}] 마감 해제 및 투표 재오픈이 즉시 반영되었습니다!`);
+            }}
             onDeletePoll={() => handleDeleteTargetPoll(activeEditPoll)}
             onVotesReset={(zeroedCandidates) => {
               setAllPolls((prev) =>
@@ -3532,11 +3622,36 @@ export default function App() {
                 title: saved.title,
                 description: saved.description,
                 theme: normalizedSavedTheme,
+                category: activeEditPoll.isOfficial ? activeEditPoll.category : saved.category,
+                accessCode:
+                  !activeEditPoll.isOfficial && saved.category === 'private'
+                    ? saved.accessCode
+                    : undefined,
+                ...(saved.adminPin && !activeEditPoll.isOfficial
+                  ? { adminPin: saved.adminPin }
+                  : {}),
+                maxVoters: saved.maxVoters,
+                isPermanent: saved.isPermanent,
+                expiresAt: saved.isPermanent ? undefined : saved.expiresAt,
+                durationHours: saved.durationHours,
+                resultVisibility: normalizeResultVisibility(saved.resultVisibility),
                 candidates: saved.candidates,
               };
 
+              if (updatedPoll.category === 'private') {
+                handleUnlockPrivatePoll(updatedPoll.id);
+              }
+              if (saved.adminPin && !activeEditPoll.isOfficial) {
+                setVerifiedOperatorPin(saved.adminPin);
+              }
+
               setAllPolls((prev) =>
                 prev.map((p) => (p.id === updatedPoll.id ? updatedPoll : p))
+              );
+              setLobbyResultsPoll((prev) =>
+                prev && prev.poll.id === updatedPoll.id
+                  ? { ...prev, poll: updatedPoll }
+                  : prev
               );
 
               if (updatedPoll.id === currentPollRef.current.id) {
@@ -3555,9 +3670,10 @@ export default function App() {
                 );
               }
 
+              setNowTs(Date.now());
               setEditingTargetPoll(null);
               showToast(
-                '🖼️ 투표소 및 후보 사진·정보가 즉시 반영되었습니다! (기존 득표수 100% 유지)'
+                '✅ 투표소 설정(마감·정원·공개·테마·후보)이 즉시 반영되었습니다! (기존 득표수 100% 유지)'
               );
             }}
             onClose={() => setEditingTargetPoll(null)}

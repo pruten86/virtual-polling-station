@@ -194,6 +194,13 @@ export function normalizeResultVisibility(raw: unknown): ResultVisibility {
   return raw === 'after_close' ? 'after_close' : 'realtime';
 }
 
+export const UNLIMITED_MAX_VOTERS = 999999;
+
+export function isUnlimitedMaxVoters(raw?: number | null): boolean {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return false;
+  return raw <= 0 || raw >= UNLIMITED_MAX_VOTERS;
+}
+
 export type PollTheme = 'classic' | 'winter' | 'photo' | 'cinema';
 
 export const CINEMA_THEME_TAG = '[🎬시네마]';
@@ -201,11 +208,20 @@ export const WINTER_THEME_TAG = '[⛄겨울]';
 export const PHOTO_THEME_TAG = '[📸포토]';
 export const CLASSIC_THEME_TAG = '[🏛️기본]';
 
-const ALL_THEME_TAGS = [
+export const AFTER_CLOSE_META_TAG = '[🔒마감후공개]';
+export const REALTIME_META_TAG = '[📊실시간공개]';
+export const PERMANENT_META_TAG = '[♾️상시운영]';
+export const TIMED_META_TAG = '[⏱️기한설정]';
+
+const ALL_METADATA_TAGS = [
   CINEMA_THEME_TAG,
   WINTER_THEME_TAG,
   PHOTO_THEME_TAG,
   CLASSIC_THEME_TAG,
+  AFTER_CLOSE_META_TAG,
+  REALTIME_META_TAG,
+  PERMANENT_META_TAG,
+  TIMED_META_TAG,
 ] as const;
 
 export function inferDefaultOfficialPollTheme(pollId?: string | null): PollTheme | undefined {
@@ -226,7 +242,13 @@ export function parsePollThemeAndDescription(
   rawDescription?: string | null,
   explicitTheme?: unknown,
   pollId?: string | null
-): { theme: PollTheme; cleanDescription: string; hasExplicitTag: boolean } {
+): {
+  theme: PollTheme;
+  cleanDescription: string;
+  hasExplicitTag: boolean;
+  tagResultVisibility?: ResultVisibility;
+  tagIsPermanent?: boolean;
+} {
   const raw = typeof rawDescription === 'string' ? rawDescription : '';
 
   let tagTheme: PollTheme | undefined;
@@ -240,13 +262,27 @@ export function parsePollThemeAndDescription(
     tagTheme = 'classic';
   }
 
+  let tagResultVisibility: ResultVisibility | undefined;
+  if (raw.includes(AFTER_CLOSE_META_TAG)) {
+    tagResultVisibility = 'after_close';
+  } else if (raw.includes(REALTIME_META_TAG)) {
+    tagResultVisibility = 'realtime';
+  }
+
+  let tagIsPermanent: boolean | undefined;
+  if (raw.includes(PERMANENT_META_TAG)) {
+    tagIsPermanent = true;
+  } else if (raw.includes(TIMED_META_TAG)) {
+    tagIsPermanent = false;
+  }
+
   let cleanDescription = raw;
-  for (const tag of ALL_THEME_TAGS) {
+  for (const tag of ALL_METADATA_TAGS) {
     if (cleanDescription.includes(tag)) {
       cleanDescription = cleanDescription.split(tag).join('');
     }
   }
-  cleanDescription = cleanDescription.replace(/^\s+/, '').trim();
+  cleanDescription = cleanDescription.replace(/\s{2,}/g, ' ').trim();
 
   const resolvedTheme: PollTheme =
     tagTheme ||
@@ -261,32 +297,49 @@ export function parsePollThemeAndDescription(
     theme: resolvedTheme,
     cleanDescription,
     hasExplicitTag: Boolean(tagTheme),
+    tagResultVisibility,
+    tagIsPermanent,
   };
 }
 
 export function encodePollDescriptionWithTheme(
   description?: string | null,
   theme?: PollTheme | null,
-  pollId?: string | null
+  pollId?: string | null,
+  extraMeta?: {
+    resultVisibility?: ResultVisibility;
+    isPermanent?: boolean;
+  }
 ): string {
   const { cleanDescription } = parsePollThemeAndDescription(description, theme, pollId);
   const resolvedTheme = normalizePollTheme(theme, pollId);
   const defaultOfficialTheme = inferDefaultOfficialPollTheme(pollId);
 
-  let prefixTag = '';
+  const prefixTags: string[] = [];
   if (resolvedTheme === 'cinema') {
-    prefixTag = CINEMA_THEME_TAG;
+    prefixTags.push(CINEMA_THEME_TAG);
   } else if (resolvedTheme === 'winter') {
-    prefixTag = WINTER_THEME_TAG;
+    prefixTags.push(WINTER_THEME_TAG);
   } else if (resolvedTheme === 'photo') {
-    prefixTag = PHOTO_THEME_TAG;
+    prefixTags.push(PHOTO_THEME_TAG);
   } else if (resolvedTheme === 'classic' && defaultOfficialTheme && defaultOfficialTheme !== 'classic') {
     // Explicit tag needed when an official winter/photo poll is switched to 'classic'
-    prefixTag = CLASSIC_THEME_TAG;
+    prefixTags.push(CLASSIC_THEME_TAG);
   }
 
-  if (prefixTag) {
-    return cleanDescription ? `${prefixTag} ${cleanDescription}` : prefixTag;
+  if (extraMeta?.resultVisibility === 'after_close') {
+    prefixTags.push(AFTER_CLOSE_META_TAG);
+  }
+
+  if (extraMeta?.isPermanent === true && pollId !== 'poll-lunch') {
+    prefixTags.push(PERMANENT_META_TAG);
+  } else if (extraMeta?.isPermanent === false && pollId === 'poll-lunch') {
+    prefixTags.push(TIMED_META_TAG);
+  }
+
+  if (prefixTags.length > 0) {
+    const joinedPrefix = prefixTags.join(' ');
+    return cleanDescription ? `${joinedPrefix} ${cleanDescription}` : joinedPrefix;
   }
   return cleanDescription;
 }

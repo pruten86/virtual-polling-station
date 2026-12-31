@@ -7,6 +7,7 @@ import {
   isPhotoPollCandidates,
   isDeletedImageSentinel,
   sanitizeCandidateImageUrl,
+  isUnlimitedMaxVoters,
 } from '../types';
 import { sounds } from '../sound';
 import {
@@ -196,7 +197,9 @@ export const AvatarSelectModal: React.FC<PollLobbyModalProps> = ({
       (pollId, expiresAt) => {
         if (!isMounted) return;
         setPolls((prev) => {
-          const next = prev.map((p) => (p.id === pollId ? { ...p, expiresAt } : p));
+          const next = prev.map((p) =>
+            p.id === pollId ? { ...p, isPermanent: false, expiresAt } : p
+          );
           queueMicrotask(() => {
             if (isMounted) onPollsUpdated?.(next);
           });
@@ -206,19 +209,39 @@ export const AvatarSelectModal: React.FC<PollLobbyModalProps> = ({
       (pollId, updatedCandidates, pollMeta) => {
         if (!isMounted) return;
         setPolls((prev) => {
-          const next = prev.map((p) =>
-            p.id === pollId
-              ? {
-                  ...p,
-                  ...(pollMeta?.title !== undefined ? { title: pollMeta.title } : {}),
-                  ...(pollMeta?.description !== undefined
-                    ? { description: pollMeta.description }
-                    : {}),
-                  ...(pollMeta?.theme ? { theme: pollMeta.theme } : {}),
-                  candidates: updatedCandidates,
-                }
-              : p
-          );
+          const next = prev.map((p) => {
+            if (p.id !== pollId) return p;
+            const nextPerm =
+              typeof pollMeta?.isPermanent === 'boolean' ? pollMeta.isPermanent : p.isPermanent;
+            const nextExpires = nextPerm
+              ? undefined
+              : pollMeta?.expiresAt === null
+              ? undefined
+              : typeof pollMeta?.expiresAt === 'number'
+              ? pollMeta.expiresAt
+              : p.expiresAt;
+            return {
+              ...p,
+              ...(pollMeta?.title !== undefined ? { title: pollMeta.title } : {}),
+              ...(pollMeta?.description !== undefined
+                ? { description: pollMeta.description }
+                : {}),
+              ...(pollMeta?.theme ? { theme: normalizePollTheme(pollMeta.theme, p.id) } : {}),
+              ...(pollMeta?.category ? { category: pollMeta.category } : {}),
+              ...(typeof pollMeta?.maxVoters === 'number'
+                ? { maxVoters: pollMeta.maxVoters }
+                : {}),
+              ...(typeof nextPerm === 'boolean' ? { isPermanent: nextPerm } : {}),
+              expiresAt: nextExpires,
+              ...(typeof pollMeta?.durationHours === 'number'
+                ? { durationHours: pollMeta.durationHours }
+                : {}),
+              ...(pollMeta?.resultVisibility
+                ? { resultVisibility: normalizeResultVisibility(pollMeta.resultVisibility) }
+                : {}),
+              candidates: updatedCandidates,
+            };
+          });
           queueMicrotask(() => {
             if (isMounted) onPollsUpdated?.(next);
           });
@@ -230,6 +253,31 @@ export const AvatarSelectModal: React.FC<PollLobbyModalProps> = ({
         setPolls((prev) => {
           const next = prev.map((p) =>
             p.id === pollId ? { ...p, candidates: zeroedCandidates } : p
+          );
+          queueMicrotask(() => {
+            if (isMounted) onPollsUpdated?.(next);
+          });
+          return next;
+        });
+      },
+      (pollId, schedule) => {
+        if (!isMounted) return;
+        setPolls((prev) => {
+          const next = prev.map((p) =>
+            p.id === pollId
+              ? {
+                  ...p,
+                  isPermanent: schedule.isPermanent,
+                  expiresAt: schedule.isPermanent
+                    ? undefined
+                    : typeof schedule.expiresAt === 'number'
+                    ? schedule.expiresAt
+                    : undefined,
+                  ...(typeof schedule.durationHours === 'number'
+                    ? { durationHours: schedule.durationHours }
+                    : {}),
+                }
+              : p
           );
           queueMicrotask(() => {
             if (isMounted) onPollsUpdated?.(next);
@@ -429,8 +477,9 @@ export const AvatarSelectModal: React.FC<PollLobbyModalProps> = ({
                   isFull = false;
                 } else {
                   const maxCap = poll.maxVoters || 100;
-                  isFull = totalVotes >= maxCap;
-                  voterDetailText = `정원 ${maxCap}명`;
+                  const unlimited = isUnlimitedMaxVoters(poll.maxVoters);
+                  isFull = !unlimited && totalVotes >= maxCap;
+                  voterDetailText = unlimited ? '정원 제한 없음' : `정원 ${maxCap}명`;
                 }
 
                 const remainingTimeStr = formatRemainingTime(poll.expiresAt, isPermanent);
@@ -770,6 +819,7 @@ export const AvatarSelectModal: React.FC<PollLobbyModalProps> = ({
                       );
                       const liveCount = livePresenceCounts[p.id] || 0;
                       const maxCap = p.maxVoters || 100;
+                      const isUnlimitedCap = isUnlimitedMaxVoters(p.maxVoters);
                       const isTimeClosed = isPollExpired(p);
                       const remainingStr = formatRemainingTime(p.expiresAt, isPollPermanent(p));
                       const closedTimeStr = formatClosedDateTimeKorean(p.expiresAt);
@@ -831,7 +881,11 @@ export const AvatarSelectModal: React.FC<PollLobbyModalProps> = ({
                           {isTimeClosed && isUnlocked && (
                             <div className="px-2.5 py-1 rounded-lg bg-slate-950/80 border border-emerald-500/30 text-[11px] text-emerald-300 font-bold flex items-center justify-between gap-2">
                               <span className="truncate">
-                                최종 결과 · {winnerSummary.summaryText} ({totalVotes}/{maxCap}명 참여)
+                                최종 결과 · {winnerSummary.summaryText} (
+                                {isUnlimitedCap
+                                  ? `${totalVotes}명 참여`
+                                  : `${totalVotes}/${maxCap}명 참여`}
+                                )
                               </span>
                               {onOpenResultsDirect && (
                                 <button

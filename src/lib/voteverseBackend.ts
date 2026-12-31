@@ -28,6 +28,7 @@ import {
   normalizeAvatarType,
   PollStation,
   PollTheme,
+  ResultVisibility,
   Candidate,
   PollChannelData,
   normalizeResultVisibility,
@@ -37,6 +38,7 @@ import {
   DELETED_IMAGE_SENTINEL,
   isDeletedImageSentinel,
   sanitizeCandidateImageUrl,
+  UNLIMITED_MAX_VOTERS,
 } from '../types';
 import {
   PRESET_POLLS,
@@ -50,6 +52,7 @@ import {
   savePoll,
   getClosedPollOverrides,
   setClosedPollOverride,
+  clearClosedPollOverride,
   formatDbOptionSubtitle,
   parseOptionPartyAndSubtitle,
   mergeOfficialPresetCandidates,
@@ -327,6 +330,7 @@ export async function ensurePollAndOptionsExist(poll: PollStation): Promise<void
     const targetPoll = poll || presetSource;
 
     // 1. Ensure poll row exists (ignoreDuplicates prevents overwriting existing title/description/theme)
+    const targetPermanent = isPollPermanent(targetPoll);
     await supabase
       .from('polls')
       .upsert(
@@ -337,12 +341,16 @@ export async function ensurePollAndOptionsExist(poll: PollStation): Promise<void
             description: encodePollDescriptionWithTheme(
               targetPoll.description,
               targetPoll.theme ?? presetSource?.theme,
-              targetPoll.id
+              targetPoll.id,
+              {
+                resultVisibility: normalizeResultVisibility(targetPoll.resultVisibility),
+                isPermanent: targetPermanent,
+              }
             ),
             category: targetPoll.category || presetSource?.category || 'public',
             max_voters: targetPoll.maxVoters || 100,
             duration_hours: Math.max(1, Math.round(targetPoll.durationHours || 720)),
-            expires_at: isPollPermanent(targetPoll)
+            expires_at: targetPermanent
               ? null
               : targetPoll.expiresAt
               ? new Date(targetPoll.expiresAt).toISOString()
@@ -431,20 +439,6 @@ export async function ensurePresetPollsSeeded(): Promise<void> {
         await supabase
           .from('polls')
           .upsert(missingPolls, { onConflict: 'id', ignoreDuplicates: true });
-      }
-
-      // Ensure permanent poll-lunch has expires_at=null and seasonal official polls match fixed deadlines
-      for (const preset of PRESET_POLLS) {
-        const existing = existingById.get(preset.id);
-        if (!existing) continue;
-        if (isPollPermanent(preset) && existing.expires_at !== null) {
-          await supabase.from('polls').update({ expires_at: null }).eq('id', preset.id);
-        } else if (!isPollPermanent(preset) && preset.expiresAt) {
-          const targetIso = new Date(preset.expiresAt).toISOString();
-          if (existing.expires_at !== targetIso) {
-            await supabase.from('polls').update({ expires_at: targetIso }).eq('id', preset.id);
-          }
-        }
       }
 
       // 2. Seed options ONLY for official polls that have 0 option rows in DB
@@ -609,7 +603,8 @@ function buildOfficialStationFromDb(
   optionRows: any[],
   localMatch?: PollStation
 ): PollStation {
-  const permanent = isPollPermanent(presetMatch);
+  const closedOverrides = getClosedPollOverrides();
+  const overrideClosedAt = closedOverrides[presetMatch.id];
   const rawRowDesc = row && typeof row.description === 'string' ? row.description : undefined;
   const parsed = parsePollThemeAndDescription(
     rawRowDesc !== undefined ? rawRowDesc : localMatch?.description ?? presetMatch.description,
@@ -628,14 +623,75 @@ function buildOfficialStationFromDb(
     ? parsed.theme
     : normalizePollTheme(localMatch?.theme ?? presetMatch.theme, presetMatch.id);
 
+  const dbExpiresAt =
+    row && row.expires_at ? new Date(row.expires_at).getTime() : undefined;
+  const hasExplicitDbExpiresCol = Boolean(row && 'expires_at' in row);
+
+  const resolvedIsPermanent = overrideClosedAt
+    ? false
+    : parsed.tagIsPermanent !== undefined
+    ? parsed.tagIsPermanent
+    : hasExplicitDbExpiresCol
+    ? row.expires_at === null
+    : typeof localMatch?.isPermanent === 'boolean'
+    ? localMatch.isPermanent
+    : isPollPermanent(presetMatch);
+
+  const resolvedExpiresAt =
+    overrideClosedAt && (!dbExpiresAt || dbExpiresAt > overrideClosedAt)
+      ? overrideClosedAt
+      : resolvedIsPermanent
+      ? undefined
+      : dbExpiresAt !== undefined && Number.isFinite(dbExpiresAt)
+      ? dbExpiresAt
+      : localMatch?.expiresAt !== undefined
+      ? localMatch.expiresAt
+      : presetMatch.expiresAt;
+
+  const resolvedMaxVoters =
+    row && Number(row.max_voters) > 0
+      ? Number(row.max_voters)
+      : localMatch?.maxVoters && localMatch.maxVoters > 0
+      ? localMatch.maxVoters
+      : presetMatch.maxVoters || 100;
+
+  const resolvedDurationHours =
+    row && Number(row.duration_hours) > 0
+      ? Number(row.duration_hours)
+      : localMatch?.durationHours || presetMatch.durationHours;
+
+  const resolvedResultVisibility = normalizeResultVisibility(
+    row?.result_visibility ??
+      parsed.tagResultVisibility ??
+      localMatch?.resultVisibility ??
+      presetMatch.resultVisibility
+  );
+
+  const resolvedCategory: PollStation['category'] =
+    row?.category === 'private'
+      ? 'private'
+      : localMatch?.category === 'private'
+      ? 'private'
+      : presetMatch.category;
+
+  const resolvedAccessCode =
+    (row?.access_code ? String(row.access_code) : undefined) ??
+    localMatch?.accessCode ??
+    presetMatch.accessCode;
+
   return {
     ...presetMatch,
     title: resolvedTitle,
     description: resolvedDesc,
     theme: resolvedTheme,
-    isPermanent: permanent,
-    expiresAt: permanent ? undefined : presetMatch.expiresAt,
-    resultVisibility: 'realtime',
+    category: resolvedCategory,
+    accessCode: resolvedAccessCode,
+    maxVoters: resolvedMaxVoters,
+    durationHours: resolvedDurationHours,
+    isOfficial: true,
+    isPermanent: resolvedIsPermanent,
+    expiresAt: resolvedExpiresAt,
+    resultVisibility: resolvedResultVisibility,
     candidates: mergeOfficialPresetCandidates(presetMatch, optionRows || []),
   };
 }
@@ -818,26 +874,37 @@ export async function fetchVoteversePolls(): Promise<PollStation[]> {
             })
           : localMatch?.candidates || [];
 
-      const { theme, cleanDescription } = parsePollThemeAndDescription(
+      const parsed = parsePollThemeAndDescription(
         row.description,
         row.theme ?? localMatch?.theme,
         pollIdStr
       );
 
+      const resolvedIsPermanent = overrideClosedAt
+        ? false
+        : parsed.tagIsPermanent !== undefined
+        ? parsed.tagIsPermanent
+        : 'expires_at' in row && row.expires_at === null
+        ? true
+        : typeof localMatch?.isPermanent === 'boolean' && !effectiveExpiresAt
+        ? localMatch.isPermanent
+        : false;
+
       const station: PollStation = {
         id: pollIdStr,
         title: row.title,
-        description: cleanDescription,
-        theme,
+        description: parsed.cleanDescription,
+        theme: parsed.theme,
         category: row.category || 'public',
-        maxVoters: Number(row.max_voters) || 100,
+        maxVoters: Number(row.max_voters) > 0 ? Number(row.max_voters) : localMatch?.maxVoters || 100,
         createdAt: row.created_at ? row.created_at.split('T')[0] : '2026-11-11',
         isOfficial,
         isCustom: !isOfficial,
-        durationHours: Number(row.duration_hours) || 24,
-        expiresAt: effectiveExpiresAt,
+        isPermanent: resolvedIsPermanent,
+        durationHours: Number(row.duration_hours) || localMatch?.durationHours || 24,
+        expiresAt: resolvedIsPermanent ? undefined : effectiveExpiresAt,
         resultVisibility: normalizeResultVisibility(
-          row.result_visibility ?? localMatch?.resultVisibility
+          row.result_visibility ?? parsed.tagResultVisibility ?? localMatch?.resultVisibility
         ),
         ownerId: row.owner_id ? String(row.owner_id) : localMatch?.ownerId,
         adminPin: row.admin_pin
@@ -962,26 +1029,37 @@ function mapDbPollRowToStation(row: any, optionRows: any[]): PollStation {
     .sort((a, b) => a.symbolNumber - b.symbolNumber);
 
   const isOfficial = row.category === 'official';
-  const { theme, cleanDescription } = parsePollThemeAndDescription(
+  const parsed = parsePollThemeAndDescription(
     row.description,
     row.theme ?? localMatch?.theme,
     pollIdStr
   );
 
+  const resolvedIsPermanent = overrideClosedAt
+    ? false
+    : parsed.tagIsPermanent !== undefined
+    ? parsed.tagIsPermanent
+    : 'expires_at' in row && row.expires_at === null
+    ? true
+    : typeof localMatch?.isPermanent === 'boolean' && !effectiveExpiresAt
+    ? localMatch.isPermanent
+    : false;
+
   return hydrateFeaturedCinemaPollDefaults({
     id: pollIdStr,
     title: row.title,
-    description: cleanDescription,
-    theme,
+    description: parsed.cleanDescription,
+    theme: parsed.theme,
     category: row.category || 'public',
-    maxVoters: Number(row.max_voters) || 100,
+    maxVoters: Number(row.max_voters) > 0 ? Number(row.max_voters) : localMatch?.maxVoters || 100,
     createdAt: row.created_at ? row.created_at.split('T')[0] : '2026-11-11',
     isOfficial,
     isCustom: !isOfficial,
-    durationHours: Number(row.duration_hours) || 24,
-    expiresAt: effectiveExpiresAt,
+    isPermanent: resolvedIsPermanent,
+    durationHours: Number(row.duration_hours) || localMatch?.durationHours || 24,
+    expiresAt: resolvedIsPermanent ? undefined : effectiveExpiresAt,
     resultVisibility: normalizeResultVisibility(
-      row.result_visibility ?? localMatch?.resultVisibility
+      row.result_visibility ?? parsed.tagResultVisibility ?? localMatch?.resultVisibility
     ),
     ownerId: row.owner_id ? String(row.owner_id) : localMatch?.ownerId,
     adminPin: row.admin_pin
@@ -1196,11 +1274,22 @@ export async function createVoteversePoll(pollData: PollStation): Promise<{ succ
     pollData.description,
     pollData.theme
   );
-  const dbEncodedDescription = encodePollDescriptionWithTheme(cleanDescription, resolvedTheme);
+  const resolvedIsPermanent = Boolean(pollData.isPermanent || !pollData.expiresAt);
+  const dbEncodedDescription = encodePollDescriptionWithTheme(
+    cleanDescription,
+    resolvedTheme,
+    pollData.id,
+    {
+      resultVisibility: normalizeResultVisibility(pollData.resultVisibility),
+      isPermanent: resolvedIsPermanent,
+    }
+  );
   const pollWithOwner: PollStation = {
     ...pollData,
     theme: resolvedTheme,
     description: cleanDescription,
+    isPermanent: resolvedIsPermanent,
+    expiresAt: resolvedIsPermanent ? undefined : pollData.expiresAt,
     ownerId: resolvedOwnerId,
   };
 
@@ -2717,15 +2806,22 @@ export function verifyPollOperatorPin(
 export async function closePollNow(
   pollId: string,
   pollData?: PollStation,
-  options?: { adminPin?: string }
+  options?: { adminPin?: string; isMasterAdmin?: boolean }
 ): Promise<{ success: boolean; expiresAt: number; dbSynced: boolean; error?: string }> {
-  // 1. Protect the 3 official preset polls unconditionally
-  if (isProtectedOfficialPoll(pollData) || OFFICIAL_PRESET_POLL_IDS.has(pollId)) {
+  const isOfficialTarget =
+    isProtectedOfficialPoll(pollData) || OFFICIAL_PRESET_POLL_IDS.has(pollId);
+  const masterAuthorized =
+    Boolean(options?.isMasterAdmin) ||
+    isMasterAdminModeActive() ||
+    verifyMasterAdminPin(options?.adminPin || '');
+
+  // 1. Protect the 3 official preset polls from normal users (Master Admin allowed)
+  if (isOfficialTarget && !masterAuthorized) {
     return {
       success: false,
       expiresAt: pollData?.expiresAt || Date.now(),
       dbSynced: false,
-      error: '기본 공식 투표소는 상시 체험 공간이므로 수동으로 마감할 수 없습니다.',
+      error: '공식 투표소는 마스터 운영자 모드에서만 마감 시간을 변경하거나 마감할 수 있습니다.',
     };
   }
 
@@ -2734,15 +2830,16 @@ export async function closePollNow(
   const resolvedPoll: PollStation =
     pollData ||
     getAllPolls().find((p) => p.id === pollId) ||
+    PRESET_POLLS.find((p) => p.id === pollId) ||
     ({ id: pollId, title: '', description: '', category: 'public', candidates: [], createdAt: '' } as PollStation);
 
-  const pinMatched = verifyPollOperatorPin(options?.adminPin || '', resolvedPoll);
+  const pinMatched = !isOfficialTarget && verifyPollOperatorPin(options?.adminPin || '', resolvedPoll);
   if (pinMatched) {
     unlockPollAdminSession(pollId);
   }
 
   const authorized =
-    isMasterAdminModeActive() || pinMatched || isPollOwnerOrAdmin(resolvedPoll, authUid);
+    masterAuthorized || pinMatched || isPollOwnerOrAdmin(resolvedPoll, authUid);
   if (!authorized) {
     return {
       success: false,
@@ -2757,6 +2854,11 @@ export async function closePollNow(
 
   // Persist locally immediately so UI reflects closed status even offline / RLS-restricted
   setClosedPollOverride(pollId, closedAt);
+  savePoll({
+    ...resolvedPoll,
+    isPermanent: false,
+    expiresAt: closedAt,
+  });
 
   if (!isSupabaseConfigured || !supabase) {
     return { success: true, expiresAt: closedAt, dbSynced: false };
@@ -2770,9 +2872,22 @@ export async function closePollNow(
       await ensurePollAndOptionsExist(pollData);
     }
 
+    const encodedClosedDesc = encodePollDescriptionWithTheme(
+      resolvedPoll.description || '',
+      resolvedPoll.theme,
+      pollId,
+      {
+        resultVisibility: normalizeResultVisibility(resolvedPoll.resultVisibility),
+        isPermanent: false,
+      }
+    );
+
     const { error } = await supabase
       .from('polls')
-      .update({ expires_at: closedIso })
+      .update({
+        expires_at: closedIso,
+        description: encodedClosedDesc,
+      })
       .eq('id', pollId);
 
     if (!error) {
@@ -2809,6 +2924,173 @@ export async function closePollNow(
   return { success: true, expiresAt: closedAt, dbSynced, error: errorMsg };
 }
 
+/**
+ * Reopens an already-closed poll immediately so voters can vote again,
+ * either extending to a new future deadline (default 24h) or switching to permanent operation.
+ */
+export async function reopenPollNow(
+  pollId: string,
+  pollData?: PollStation,
+  options?: {
+    adminPin?: string;
+    isMasterAdmin?: boolean;
+    durationHours?: number;
+    makePermanent?: boolean;
+    targetExpiresAt?: number;
+  }
+): Promise<{
+  success: boolean;
+  isPermanent: boolean;
+  expiresAt?: number;
+  durationHours: number;
+  dbSynced: boolean;
+  error?: string;
+}> {
+  const isOfficialTarget =
+    isProtectedOfficialPoll(pollData) || OFFICIAL_PRESET_POLL_IDS.has(pollId);
+  const masterAuthorized =
+    Boolean(options?.isMasterAdmin) ||
+    isMasterAdminModeActive() ||
+    verifyMasterAdminPin(options?.adminPin || '');
+
+  if (isOfficialTarget && !masterAuthorized) {
+    return {
+      success: false,
+      isPermanent: false,
+      expiresAt: pollData?.expiresAt,
+      durationHours: pollData?.durationHours || 24,
+      dbSynced: false,
+      error: '공식 투표소는 마스터 운영자 모드에서만 마감을 해제할 수 있습니다.',
+    };
+  }
+
+  const authUid = await ensureAnonymousAuth();
+  const resolvedPoll: PollStation =
+    pollData ||
+    getAllPolls().find((p) => p.id === pollId) ||
+    PRESET_POLLS.find((p) => p.id === pollId) ||
+    ({ id: pollId, title: '', description: '', category: 'public', candidates: [], createdAt: '' } as PollStation);
+
+  const pinMatched = !isOfficialTarget && verifyPollOperatorPin(options?.adminPin || '', resolvedPoll);
+  if (pinMatched) {
+    unlockPollAdminSession(pollId);
+  }
+
+  const authorized =
+    masterAuthorized || pinMatched || isPollOwnerOrAdmin(resolvedPoll, authUid);
+  if (!authorized) {
+    return {
+      success: false,
+      isPermanent: false,
+      expiresAt: resolvedPoll.expiresAt,
+      durationHours: resolvedPoll.durationHours || 24,
+      dbSynced: false,
+      error: '개설자(방장) 또는 관리자 비밀번호 인증 후 마감을 해제할 수 있습니다.',
+    };
+  }
+
+  const nextIsPermanent = Boolean(options?.makePermanent);
+  const nextDurationHours =
+    options?.durationHours && Number.isFinite(options.durationHours) && options.durationHours > 0
+      ? options.durationHours
+      : Math.max(1, Number(resolvedPoll.durationHours) || 24);
+
+  const nextExpiresAt = nextIsPermanent
+    ? undefined
+    : options?.targetExpiresAt && options.targetExpiresAt > Date.now()
+    ? options.targetExpiresAt
+    : Date.now() + nextDurationHours * 3600 * 1000;
+
+  clearClosedPollOverride(pollId);
+  savePoll({
+    ...resolvedPoll,
+    isPermanent: nextIsPermanent,
+    expiresAt: nextExpiresAt,
+    durationHours: nextDurationHours,
+  });
+
+  if (!isSupabaseConfigured || !supabase) {
+    return {
+      success: true,
+      isPermanent: nextIsPermanent,
+      expiresAt: nextExpiresAt,
+      durationHours: nextDurationHours,
+      dbSynced: false,
+    };
+  }
+
+  let dbSynced = false;
+  let errorMsg: string | undefined;
+
+  try {
+    if (pollData) {
+      await ensurePollAndOptionsExist(pollData);
+    }
+
+    const encodedReopenedDesc = encodePollDescriptionWithTheme(
+      resolvedPoll.description || '',
+      resolvedPoll.theme,
+      pollId,
+      {
+        resultVisibility: normalizeResultVisibility(resolvedPoll.resultVisibility),
+        isPermanent: nextIsPermanent,
+      }
+    );
+
+    const { error } = await supabase
+      .from('polls')
+      .update({
+        expires_at: nextIsPermanent ? null : new Date(nextExpiresAt!).toISOString(),
+        duration_hours: Math.max(1, Math.round(nextDurationHours)),
+        description: encodedReopenedDesc,
+      })
+      .eq('id', pollId);
+
+    if (!error) {
+      dbSynced = true;
+    } else {
+      errorMsg = error.message;
+      console.warn('[reopenPollNow DB update warning]', error.message);
+    }
+
+    const metaChannel = supabase.channel('voteverse_polls_meta_tx');
+    metaChannel.subscribe(async (status) => {
+      if (status === 'SUBSCRIBED') {
+        try {
+          await metaChannel.send({
+            type: 'broadcast',
+            event: 'poll_reopened',
+            payload: {
+              pollId,
+              isPermanent: nextIsPermanent,
+              expiresAt: nextIsPermanent ? null : nextExpiresAt,
+              durationHours: nextDurationHours,
+            },
+          });
+        } catch {
+          // ignore
+        } finally {
+          setTimeout(() => {
+            supabase?.removeChannel(metaChannel);
+          }, 500);
+        }
+      }
+    });
+  } catch (err: any) {
+    errorMsg = err?.message;
+    console.warn('[reopenPollNow exception]', err);
+  }
+
+  return {
+    success: true,
+    isPermanent: nextIsPermanent,
+    expiresAt: nextExpiresAt,
+    durationHours: nextDurationHours,
+    dbSynced,
+    error: errorMsg,
+  };
+}
+
 export interface UpdatePollCandidatesOptions {
   adminPin?: string;
   basePoll?: PollStation;
@@ -2818,6 +3100,14 @@ export interface UpdatePollCandidatesOptions {
     title?: string;
     description?: string;
     theme?: PollTheme;
+    category?: 'public' | 'private';
+    accessCode?: string;
+    adminPin?: string;
+    maxVoters?: number;
+    isPermanent?: boolean;
+    expiresAt?: number | null;
+    durationHours?: number;
+    resultVisibility?: ResultVisibility;
   };
 }
 
@@ -2825,12 +3115,33 @@ export interface PollMetaRealtimePayload {
   title?: string;
   description?: string;
   theme?: PollTheme;
+  category?: PollStation['category'];
+  maxVoters?: number;
+  isPermanent?: boolean;
+  expiresAt?: number | null;
+  durationHours?: number;
+  resultVisibility?: ResultVisibility;
+}
+
+export interface SavedPollMetaSnapshot {
+  title: string;
+  description: string;
+  theme: PollTheme;
+  category: PollStation['category'];
+  accessCode?: string;
+  adminPin?: string;
+  maxVoters: number;
+  isPermanent: boolean;
+  expiresAt?: number;
+  durationHours: number;
+  resultVisibility: ResultVisibility;
 }
 
 /**
- * Updates poll metadata (title, description, theme) and candidate photos/posters, titles,
- * party/genre, synopses, and symbol ordering in DB polls & poll_options while 100% preserving
- * every existing candidate's vote_count.
+ * Updates all poll creation/management settings (title, description, theme, deadline/permanent/reopen,
+ * max_voters, result_visibility, public/private category & access_code, admin_pin) and candidate
+ * photos/posters, colors, titles, party/genre, synopses, and symbol ordering in DB polls & poll_options
+ * while 100% preserving every existing candidate's vote_count.
  * Official polls require active Master Operator authentication.
  */
 export async function updatePollCandidates(
@@ -2840,7 +3151,7 @@ export async function updatePollCandidates(
 ): Promise<{
   success: boolean;
   candidates: Candidate[];
-  pollMeta?: { title: string; description: string; theme: PollTheme };
+  pollMeta?: SavedPollMetaSnapshot;
   error?: string;
 }> {
   const trimmedPollId = (pollId || '').trim();
@@ -2915,16 +3226,29 @@ export async function updatePollCandidates(
     }
   }
 
-  const DEFAULT_BADGES = ['blue', 'teal', 'amber', 'purple', 'rose', 'emerald', 'indigo', 'orange'];
+  const DEFAULT_BADGES = [
+    'rose',
+    'blue',
+    'emerald',
+    'amber',
+    'purple',
+    'indigo',
+    'teal',
+    'orange',
+    'cyan',
+    'pink',
+  ];
   const DEFAULT_ACCENTS = [
-    '#0284C7',
-    '#0F766E',
-    '#D97706',
-    '#7C3AED',
-    '#E11D48',
-    '#10B981',
-    '#4F46E5',
-    '#EA580C',
+    '#f43f5e',
+    '#3b82f6',
+    '#10b981',
+    '#f59e0b',
+    '#8b5cf6',
+    '#6366f1',
+    '#14b8a6',
+    '#f97316',
+    '#06b6d4',
+    '#ec4899',
   ];
 
   const deletedInputSet = new Set(options?.deletedPhotoIds || []);
@@ -2971,18 +3295,95 @@ export async function updatePollCandidates(
     };
   });
 
+  const metaInput = options?.pollMeta;
+
   const nextTitle =
-    (options?.pollMeta?.title !== undefined ? options.pollMeta.title.trim() : resolvedPoll?.title) ||
+    (metaInput?.title !== undefined ? metaInput.title.trim() : resolvedPoll?.title) ||
     resolvedPoll?.title ||
     '투표소';
   const nextDescription =
-    options?.pollMeta?.description !== undefined
-      ? options.pollMeta.description.trim()
+    metaInput?.description !== undefined
+      ? metaInput.description.trim()
       : resolvedPoll?.description ?? '';
   const nextTheme = normalizePollTheme(
-    options?.pollMeta?.theme ?? resolvedPoll?.theme,
+    metaInput?.theme ?? resolvedPoll?.theme,
     trimmedPollId
   );
+
+  const requestedPrivate =
+    metaInput?.category !== undefined
+      ? metaInput.category === 'private'
+      : resolvedPoll?.category === 'private';
+
+  const nextCategory: PollStation['category'] = requestedPrivate
+    ? 'private'
+    : 'public';
+
+  const nextAccessCode = requestedPrivate
+    ? (metaInput?.accessCode !== undefined
+        ? metaInput.accessCode.trim()
+        : resolvedPoll?.accessCode) || undefined
+    : undefined;
+
+  const nextAdminPin = !isOfficialTarget
+    ? (metaInput?.adminPin !== undefined
+        ? metaInput.adminPin.trim()
+        : resolvedPoll?.adminPin) || undefined
+    : undefined;
+
+  const rawMaxVoters =
+    metaInput?.maxVoters !== undefined ? Number(metaInput.maxVoters) : Number(resolvedPoll?.maxVoters);
+  const nextMaxVoters =
+    Number.isFinite(rawMaxVoters) && rawMaxVoters >= 1
+      ? Math.min(UNLIMITED_MAX_VOTERS, Math.round(rawMaxVoters))
+      : 100;
+
+  const nextIsPermanent =
+    metaInput?.isPermanent !== undefined
+      ? Boolean(metaInput.isPermanent)
+      : resolvedPoll
+      ? isPollPermanent(resolvedPoll)
+      : false;
+
+  const nextExpiresAt: number | undefined = nextIsPermanent
+    ? undefined
+    : metaInput?.expiresAt !== undefined
+    ? metaInput.expiresAt === null
+      ? undefined
+      : Number(metaInput.expiresAt)
+    : resolvedPoll?.expiresAt;
+
+  const nextDurationHours =
+    metaInput?.durationHours !== undefined &&
+    Number.isFinite(metaInput.durationHours) &&
+    metaInput.durationHours > 0
+      ? metaInput.durationHours
+      : resolvedPoll?.durationHours || 24;
+
+  const nextResultVisibility = normalizeResultVisibility(
+    metaInput?.resultVisibility ?? resolvedPoll?.resultVisibility
+  );
+
+  // Sync local closed-override registry with the saved schedule
+  if (nextIsPermanent || (typeof nextExpiresAt === 'number' && nextExpiresAt > Date.now())) {
+    clearClosedPollOverride(trimmedPollId);
+  } else if (typeof nextExpiresAt === 'number' && nextExpiresAt <= Date.now()) {
+    setClosedPollOverride(trimmedPollId, nextExpiresAt);
+  }
+
+  const savedMetaSnapshot: SavedPollMetaSnapshot = {
+    title: nextTitle,
+    description: nextDescription,
+    theme: nextTheme,
+    category: nextCategory,
+    accessCode: nextAccessCode,
+    adminPin: nextAdminPin,
+    maxVoters: nextMaxVoters,
+    isPermanent: nextIsPermanent,
+    expiresAt: nextExpiresAt,
+    durationHours: nextDurationHours,
+    resultVisibility: nextResultVisibility,
+  };
 
   // Persist locally immediately (updates official overrides / custom polls & vps_candidate_posters_v1)
   if (resolvedPoll) {
@@ -2992,6 +3393,14 @@ export async function updatePollCandidates(
         title: nextTitle,
         description: nextDescription,
         theme: nextTheme,
+        category: nextCategory,
+        accessCode: nextAccessCode,
+        adminPin: nextAdminPin,
+        maxVoters: nextMaxVoters,
+        isPermanent: nextIsPermanent,
+        expiresAt: nextExpiresAt,
+        durationHours: nextDurationHours,
+        resultVisibility: nextResultVisibility,
         candidates: normalizedCandidates,
       },
       normalizedCandidates.map((c) => ({
@@ -3006,7 +3415,7 @@ export async function updatePollCandidates(
     return {
       success: true,
       candidates: normalizedCandidates,
-      pollMeta: { title: nextTitle, description: nextDescription, theme: nextTheme },
+      pollMeta: savedMetaSnapshot,
     };
   }
 
@@ -3017,22 +3426,114 @@ export async function updatePollCandidates(
         title: nextTitle,
         description: nextDescription,
         theme: nextTheme,
+        category: nextCategory,
+        accessCode: nextAccessCode,
+        adminPin: nextAdminPin,
+        maxVoters: nextMaxVoters,
+        isPermanent: nextIsPermanent,
+        expiresAt: nextExpiresAt,
+        durationHours: nextDurationHours,
+        resultVisibility: nextResultVisibility,
         candidates: normalizedCandidates,
       });
     }
 
-    // Update poll title & encoded theme description in public.polls
-    const encodedDesc = encodePollDescriptionWithTheme(nextDescription, nextTheme, trimmedPollId);
-    const { error: pollUpdateErr } = await supabase
+    // Encode theme + resultVisibility + permanent/timed tags into description so base-only DB schemas preserve all settings seamlessly
+    const encodedDesc = encodePollDescriptionWithTheme(
+      nextDescription,
+      nextTheme,
+      trimmedPollId,
+      {
+        resultVisibility: nextResultVisibility,
+        isPermanent: nextIsPermanent,
+      }
+    );
+
+    const dbCategory = requestedPrivate
+      ? 'private'
+      : isOfficialTarget
+      ? 'official'
+      : 'public';
+
+    const corePollUpdate: Record<string, any> = {
+      title: nextTitle,
+      description: encodedDesc,
+      category: dbCategory,
+      max_voters: nextMaxVoters,
+      duration_hours: Math.max(1, Math.round(nextDurationHours || 24)),
+      expires_at: nextIsPermanent
+        ? null
+        : nextExpiresAt
+        ? new Date(nextExpiresAt).toISOString()
+        : null,
+    };
+
+    const fullPollUpdate: Record<string, any> = {
+      ...corePollUpdate,
+      result_visibility: nextResultVisibility,
+      access_code: requestedPrivate ? nextAccessCode || null : null,
+      ...(!isOfficialTarget && nextAdminPin ? { admin_pin: nextAdminPin } : {}),
+    };
+
+    const isMissingPollColErr = (err: any) =>
+      Boolean(
+        err &&
+          (err.code === '42703' ||
+            err.code === 'PGRST204' ||
+            (err.message || '').includes('admin_pin') ||
+            (err.message || '').includes('result_visibility') ||
+            (err.message || '').includes('access_code'))
+      );
+
+    let pollUpdateRes = await supabase
       .from('polls')
-      .update({
-        title: nextTitle,
-        description: encodedDesc,
-      })
+      .update(fullPollUpdate)
       .eq('id', trimmedPollId);
 
-    if (pollUpdateErr) {
-      console.warn('[updatePollCandidates polls update warning]', pollUpdateErr.message);
+    if (pollUpdateRes.error && isMissingPollColErr(pollUpdateRes.error)) {
+      const { admin_pin: _ap, ...withoutAdminPin } = fullPollUpdate;
+      pollUpdateRes = await supabase
+        .from('polls')
+        .update(withoutAdminPin)
+        .eq('id', trimmedPollId);
+
+      if (pollUpdateRes.error && isMissingPollColErr(pollUpdateRes.error)) {
+        const { result_visibility: _rv, ...withoutVisibility } = withoutAdminPin;
+        pollUpdateRes = await supabase
+          .from('polls')
+          .update(withoutVisibility)
+          .eq('id', trimmedPollId);
+      }
+
+      if (pollUpdateRes.error) {
+        pollUpdateRes = await supabase
+          .from('polls')
+          .update(corePollUpdate)
+          .eq('id', trimmedPollId);
+      }
+    } else if (pollUpdateRes.error) {
+      // Fallback for stricter category CHECK constraints (e.g. 'official' vs 'public')
+      pollUpdateRes = await supabase
+        .from('polls')
+        .update({
+          ...corePollUpdate,
+          category: requestedPrivate ? 'private' : 'public',
+        })
+        .eq('id', trimmedPollId);
+
+      if (pollUpdateRes.error) {
+        pollUpdateRes = await supabase
+          .from('polls')
+          .update({
+            title: nextTitle,
+            description: encodedDesc,
+          })
+          .eq('id', trimmedPollId);
+      }
+    }
+
+    if (pollUpdateRes.error) {
+      console.warn('[updatePollCandidates polls update warning]', pollUpdateRes.error.message);
     }
 
     // Delete any removed option rows (only IDs no longer present; kept options & their votes stay intact)
@@ -3067,7 +3568,7 @@ export async function updatePollCandidates(
       title: c.title,
       subtitle: formatDbOptionSubtitle(c.party, c.subtitle, idx + 1),
       badge_color: c.badgeColor || 'blue',
-      accent_bg: c.accentBg || '#0284C7',
+      accent_bg: c.accentBg || '#3b82f6',
       vote_count: c.votes,
       image_url: explicitDeletedFinalIds.has(c.id)
         ? DELETED_IMAGE_SENTINEL
@@ -3094,7 +3595,7 @@ export async function updatePollCandidates(
           }).candidates
         : normalizedCandidates;
 
-    // Broadcast immediate candidate/poster & metadata refresh to all active rooms & lobbies
+    // Broadcast immediate candidate/poster & safe public metadata refresh to all active rooms & lobbies
     const metaChannel = supabase.channel('voteverse_polls_meta_tx');
     metaChannel.subscribe(async (status) => {
       if (status === 'SUBSCRIBED') {
@@ -3108,6 +3609,12 @@ export async function updatePollCandidates(
               title: nextTitle,
               description: nextDescription,
               theme: nextTheme,
+              category: nextCategory,
+              maxVoters: nextMaxVoters,
+              isPermanent: nextIsPermanent,
+              expiresAt: nextIsPermanent ? null : nextExpiresAt ?? null,
+              durationHours: nextDurationHours,
+              resultVisibility: nextResultVisibility,
             },
           });
         } catch {
@@ -3123,7 +3630,7 @@ export async function updatePollCandidates(
     return {
       success: true,
       candidates: hydratedResult,
-      pollMeta: { title: nextTitle, description: nextDescription, theme: nextTheme },
+      pollMeta: savedMetaSnapshot,
     };
   } catch (err: any) {
     console.warn('[updatePollCandidates exception]', err);
@@ -3272,7 +3779,11 @@ export function subscribePollsMetaRealtime(
     candidates: Candidate[],
     pollMeta?: PollMetaRealtimePayload
   ) => void,
-  onPollVotesReset?: (pollId: string, candidates: Candidate[]) => void
+  onPollVotesReset?: (pollId: string, candidates: Candidate[]) => void,
+  onPollReopened?: (
+    pollId: string,
+    schedule: { isPermanent: boolean; expiresAt?: number; durationHours?: number }
+  ) => void
 ): () => void {
   if (!isSupabaseConfigured || !supabase) {
     return () => {};
@@ -3294,9 +3805,25 @@ export function subscribePollsMetaRealtime(
 
         if (row.expires_at) {
           const ts = new Date(row.expires_at).getTime();
-          if (Number.isFinite(ts) && ts <= Date.now() + 1000) {
-            onPollClosed(pid, ts);
+          if (Number.isFinite(ts)) {
+            if (ts <= Date.now() + 1000) {
+              onPollClosed(pid, ts);
+            } else {
+              clearClosedPollOverride(pid);
+              onPollReopened?.(pid, {
+                isPermanent: false,
+                expiresAt: ts,
+                durationHours: Number(row.duration_hours) || undefined,
+              });
+            }
           }
+        } else if ('expires_at' in row && row.expires_at === null) {
+          clearClosedPollOverride(pid);
+          onPollReopened?.(pid, {
+            isPermanent: true,
+            expiresAt: undefined,
+            durationHours: Number(row.duration_hours) || undefined,
+          });
         }
       }
     )
@@ -3310,23 +3837,74 @@ export function subscribePollsMetaRealtime(
         onPollClosed(String(payload.pollId), Number(payload.expiresAt));
       }
     })
+    .on('broadcast', { event: 'poll_reopened' }, ({ payload }: any) => {
+      if (payload?.pollId) {
+        const pid = String(payload.pollId);
+        clearClosedPollOverride(pid);
+        const isPerm = Boolean(payload.isPermanent);
+        const expTs =
+          !isPerm && payload.expiresAt !== null && Number.isFinite(Number(payload.expiresAt))
+            ? Number(payload.expiresAt)
+            : undefined;
+        onPollReopened?.(pid, {
+          isPermanent: isPerm,
+          expiresAt: expTs,
+          durationHours: Number(payload.durationHours) || undefined,
+        });
+      }
+    })
     .on('broadcast', { event: 'poll_candidates_updated' }, ({ payload }: any) => {
       if (payload?.pollId && Array.isArray(payload.candidates)) {
-        const meta: PollMetaRealtimePayload | undefined =
+        const pid = String(payload.pollId);
+        if (
+          payload.isPermanent === true ||
+          (typeof payload.expiresAt === 'number' && payload.expiresAt > Date.now())
+        ) {
+          clearClosedPollOverride(pid);
+        } else if (typeof payload.expiresAt === 'number' && payload.expiresAt <= Date.now()) {
+          setClosedPollOverride(pid, payload.expiresAt);
+        }
+
+        const hasMeta =
           payload.title !== undefined ||
           payload.description !== undefined ||
-          payload.theme !== undefined
-            ? {
-                ...(typeof payload.title === 'string' ? { title: payload.title } : {}),
-                ...(typeof payload.description === 'string'
-                  ? { description: payload.description }
-                  : {}),
-                ...(payload.theme
-                  ? { theme: normalizePollTheme(payload.theme, String(payload.pollId)) }
-                  : {}),
-              }
-            : undefined;
-        onCandidatesUpdated?.(String(payload.pollId), payload.candidates as Candidate[], meta);
+          payload.theme !== undefined ||
+          payload.category !== undefined ||
+          payload.maxVoters !== undefined ||
+          payload.isPermanent !== undefined ||
+          payload.expiresAt !== undefined ||
+          payload.durationHours !== undefined ||
+          payload.resultVisibility !== undefined;
+
+        const meta: PollMetaRealtimePayload | undefined = hasMeta
+          ? {
+              ...(typeof payload.title === 'string' ? { title: payload.title } : {}),
+              ...(typeof payload.description === 'string'
+                ? { description: payload.description }
+                : {}),
+              ...(payload.theme ? { theme: normalizePollTheme(payload.theme, pid) } : {}),
+              ...(payload.category ? { category: payload.category } : {}),
+              ...(Number.isFinite(Number(payload.maxVoters)) && Number(payload.maxVoters) > 0
+                ? { maxVoters: Number(payload.maxVoters) }
+                : {}),
+              ...(typeof payload.isPermanent === 'boolean'
+                ? { isPermanent: payload.isPermanent }
+                : {}),
+              ...(payload.expiresAt === null
+                ? { expiresAt: null }
+                : Number.isFinite(Number(payload.expiresAt))
+                ? { expiresAt: Number(payload.expiresAt) }
+                : {}),
+              ...(Number.isFinite(Number(payload.durationHours)) &&
+              Number(payload.durationHours) > 0
+                ? { durationHours: Number(payload.durationHours) }
+                : {}),
+              ...(payload.resultVisibility
+                ? { resultVisibility: normalizeResultVisibility(payload.resultVisibility) }
+                : {}),
+            }
+          : undefined;
+        onCandidatesUpdated?.(pid, payload.candidates as Candidate[], meta);
       }
     })
     .on('broadcast', { event: 'poll_votes_reset' }, ({ payload }: any) => {

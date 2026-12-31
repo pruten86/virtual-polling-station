@@ -1,5 +1,11 @@
 import React, { useState } from 'react';
-import { StationZone, ResultVisibility, PollTheme, normalizeResultVisibility } from '../types';
+import {
+  StationZone,
+  ResultVisibility,
+  PollTheme,
+  normalizeResultVisibility,
+  isUnlimitedMaxVoters,
+} from '../types';
 import { EmoteId } from '../scene/avatar';
 import {
   formatClosedDateTimeKorean,
@@ -251,7 +257,9 @@ export const CollapsibleHUD: React.FC<CollapsibleHUDProps> = ({
                     className={`sm:hidden inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold border whitespace-nowrap shrink-0 ${
                       isOfficial
                         ? 'bg-sky-500/20 text-sky-200 border-sky-400/40'
-                        : totalVoters !== undefined && totalVoters >= (maxVoters || 100)
+                        : !isUnlimitedMaxVoters(maxVoters) &&
+                          totalVoters !== undefined &&
+                          totalVoters >= (maxVoters || 100)
                         ? 'bg-rose-500/20 text-rose-200 border-rose-500/40'
                         : 'bg-slate-800/90 text-emerald-200 border-slate-700'
                     }`}
@@ -259,6 +267,8 @@ export const CollapsibleHUD: React.FC<CollapsibleHUDProps> = ({
                     <span>
                       {isOfficial
                         ? `제${activeChannelIndex}투표소`
+                        : isUnlimitedMaxVoters(maxVoters)
+                        ? `${totalVoters ?? 0}명`
                         : `${totalVoters ?? 0}/${maxVoters || 100}명`}
                     </span>
                     <span
@@ -284,13 +294,16 @@ export const CollapsibleHUD: React.FC<CollapsibleHUDProps> = ({
                     totalVoters !== undefined && (
                       <span
                         className={`hidden sm:inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap shrink-0 ${
-                          totalVoters >= (maxVoters || 100)
+                          !isUnlimitedMaxVoters(maxVoters) && totalVoters >= (maxVoters || 100)
                             ? 'bg-rose-500/20 text-rose-300 border-rose-500/30 font-bold'
                             : 'bg-slate-800 text-emerald-300 border-slate-700'
                         }`}
                       >
-                        참여 {totalVoters} / {maxVoters || 100}명
-                        {totalVoters >= (maxVoters || 100) && ' (정원 마감)'}
+                        {isUnlimitedMaxVoters(maxVoters)
+                          ? `참여 ${totalVoters}명 (제한 없음)`
+                          : `참여 ${totalVoters} / ${maxVoters || 100}명${
+                              totalVoters >= (maxVoters || 100) ? ' (정원 마감)' : ''
+                            }`}
                       </span>
                     )
                   )}

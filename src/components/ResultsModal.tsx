@@ -8,6 +8,7 @@ import {
   hasCandidateImage,
   isDeletedImageSentinel,
   sanitizeCandidateImageUrl,
+  isUnlimitedMaxVoters,
 } from '../types';
 import { sounds } from '../sound';
 import { CandidateThumbnail } from './CandidateThumbnail';
@@ -506,7 +507,12 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
             <p className="text-xs text-slate-400">
               {isResultsSealed ? (
                 <>
-                  현재 참여 인원: <strong className="text-white">{totalVotes} / {maxVoters}명</strong>
+                  현재 참여 인원:{' '}
+                  <strong className="text-white">
+                    {isUnlimitedMaxVoters(maxVoters)
+                      ? `${totalVotes}명 (정원 제한 없음)`
+                      : `${totalVotes} / ${maxVoters}명`}
+                  </strong>
                   <span className="text-amber-300 ml-1.5 font-semibold">
                     (후보별 득표 현황은 마감 후 일괄 공개)
                   </span>
@@ -520,8 +526,14 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
                 </>
               ) : (
                 <>
-                  전체 투표수: <strong className="text-white">{totalVotes} / {maxVoters}표</strong> ({isClosed ? '개표 완료 (100%)' : '실시간 집계 중'})
-                  {totalVotes >= maxVoters && (
+                  전체 투표수:{' '}
+                  <strong className="text-white">
+                    {isUnlimitedMaxVoters(maxVoters)
+                      ? `${totalVotes}표 (정원 제한 없음)`
+                      : `${totalVotes} / ${maxVoters}표`}
+                  </strong>{' '}
+                  ({isClosed ? '개표 완료 (100%)' : '실시간 집계 중'})
+                  {!isUnlimitedMaxVoters(maxVoters) && totalVotes >= maxVoters && (
                     <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30">
                       정원 마감
                     </span>
@@ -560,7 +572,7 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
                 <span className="text-base sm:text-lg font-extrabold text-emerald-300 font-mono">
                   {totalVotes}명
                   <span className="text-xs text-slate-400 font-semibold ml-1">
-                    / 정원 {maxVoters}명
+                    {isUnlimitedMaxVoters(maxVoters) ? '/ 정원 제한 없음' : `/ 정원 ${maxVoters}명`}
                   </span>
                 </span>
               </div>

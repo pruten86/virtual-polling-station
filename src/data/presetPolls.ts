@@ -3,6 +3,7 @@ import {
   Candidate,
   PollChannelData,
   PollTheme,
+  ResultVisibility,
   DELETED_IMAGE_SENTINEL,
   isDeletedImageSentinel,
   sanitizeCandidateImageUrl,
@@ -926,6 +927,13 @@ export interface OfficialPollLocalOverride {
   title?: string;
   description?: string;
   theme?: PollTheme;
+  category?: 'public' | 'private' | 'custom';
+  accessCode?: string;
+  maxVoters?: number;
+  isPermanent?: boolean;
+  expiresAt?: number | null;
+  durationHours?: number;
+  resultVisibility?: ResultVisibility;
   candidates?: Candidate[];
 }
 
@@ -953,12 +961,20 @@ export function saveOfficialPollLocalOverride(poll: PollStation): void {
       poll.theme,
       poll.id
     );
+    const permanent = isPollPermanent(poll);
     const map = getOfficialPollOverridesMap();
     map[poll.id] = {
       id: poll.id,
       title: poll.title,
       description: cleanDescription,
       theme,
+      category: poll.category,
+      accessCode: poll.category === 'private' ? poll.accessCode : undefined,
+      maxVoters: poll.maxVoters,
+      isPermanent: permanent,
+      expiresAt: permanent ? null : poll.expiresAt ?? null,
+      durationHours: poll.durationHours,
+      resultVisibility: poll.resultVisibility,
       candidates: poll.candidates,
     };
     localStorage.setItem(STORAGE_KEY_OFFICIAL_OVERRIDES, JSON.stringify(map));
@@ -1002,8 +1018,23 @@ export function setClosedPollOverride(pollId: string, closedAt: number): void {
     const raw = localStorage.getItem(STORAGE_KEY_POLLS);
     if (raw) {
       const parsed = JSON.parse(raw) as PollStation[];
-      const updated = parsed.map((p) => (p.id === pollId ? { ...p, expiresAt: closedAt } : p));
+      const updated = parsed.map((p) =>
+        p.id === pollId ? { ...p, isPermanent: false, expiresAt: closedAt } : p
+      );
       localStorage.setItem(STORAGE_KEY_POLLS, JSON.stringify(updated));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function clearClosedPollOverride(pollId: string): void {
+  if (typeof window === 'undefined' || !pollId) return;
+  try {
+    const overrides = getClosedPollOverrides();
+    if (pollId in overrides) {
+      delete overrides[pollId];
+      localStorage.setItem(STORAGE_KEY_CLOSED_OVERRIDES, JSON.stringify(overrides));
     }
   } catch {
     // ignore
@@ -1054,10 +1085,16 @@ export function getPollWinnerSummary(candidates: Candidate[]): PollWinnerSummary
 }
 
 export function isPollPermanent(
-  poll?: Pick<PollStation, 'id' | 'isPermanent'> | null
+  poll?: Pick<PollStation, 'id' | 'isPermanent' | 'expiresAt'> | null
 ): boolean {
   if (!poll) return false;
-  return Boolean(poll.isPermanent) || poll.id === 'poll-lunch';
+  if (typeof poll.expiresAt === 'number' && Number.isFinite(poll.expiresAt) && poll.expiresAt > 0) {
+    return false;
+  }
+  if (typeof poll.isPermanent === 'boolean') {
+    return poll.isPermanent;
+  }
+  return poll.id === 'poll-lunch';
 }
 
 export function computeOfficialStationNumber(
@@ -1139,17 +1176,36 @@ export function getAllPolls(): PollStation[] {
   const presetsWithOverrides = PRESET_POLLS.map((p) => {
     const ov = officialOverrides[p.id];
     const resolvedTheme = normalizePollTheme(ov?.theme ?? p.theme, p.id);
+    const resolvedPermanent =
+      typeof ov?.isPermanent === 'boolean'
+        ? ov.isPermanent
+        : ov?.expiresAt !== undefined
+        ? ov.expiresAt === null
+        : isPollPermanent(p);
+    const resolvedExpiresAt = resolvedPermanent
+      ? undefined
+      : typeof ov?.expiresAt === 'number' && Number.isFinite(ov.expiresAt)
+      ? ov.expiresAt
+      : p.expiresAt;
+
     const basePreset: PollStation = {
       ...p,
       title: ov?.title && ov.title.trim() ? ov.title.trim() : p.title,
       description: ov?.description !== undefined ? ov.description : p.description,
       theme: resolvedTheme,
+      category: ov?.category || p.category || 'public',
+      accessCode: ov?.category === 'private' ? ov.accessCode : undefined,
+      maxVoters: ov?.maxVoters ?? p.maxVoters ?? 100,
+      isPermanent: resolvedPermanent,
+      expiresAt: resolvedExpiresAt,
+      durationHours: ov?.durationHours ?? p.durationHours,
+      resultVisibility: ov?.resultVisibility ?? p.resultVisibility ?? 'realtime',
       candidates: mergeOfficialPresetCandidates(p, []),
     };
     return isPollPermanent(basePreset)
       ? { ...basePreset, isPermanent: true, expiresAt: undefined }
       : closedOverrides[basePreset.id]
-      ? { ...basePreset, expiresAt: closedOverrides[basePreset.id] }
+      ? { ...basePreset, isPermanent: false, expiresAt: closedOverrides[basePreset.id] }
       : basePreset;
   });
 
